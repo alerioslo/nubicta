@@ -67,6 +67,25 @@ class DianXmlTest extends TestCase
         $this->assertSame(100.0, $lines[2]['price']);
     }
 
+    public function test_supplier_invoice_keeps_unit_price_when_base_quantity_repeats_the_line_quantity(): void
+    {
+        // Muchos emisores (nubicta incluido) informan el precio unitario y repiten la cantidad del renglón en BaseQuantity.
+        $xml = <<<'XML'
+        <Invoice xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2">
+            <cbc:InvoiceTypeCode>01</cbc:InvoiceTypeCode>
+            <cac:InvoiceLine><cbc:InvoicedQuantity>3</cbc:InvoicedQuantity><cbc:LineExtensionAmount>300000.00</cbc:LineExtensionAmount><cac:Price><cbc:PriceAmount>100000.00</cbc:PriceAmount><cbc:BaseQuantity>3.000000</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>
+            <cac:InvoiceLine><cbc:InvoicedQuantity>17</cbc:InvoicedQuantity><cbc:LineExtensionAmount>229500.00</cbc:LineExtensionAmount><cac:AllowanceCharge><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:Amount>25500.00</cbc:Amount></cac:AllowanceCharge><cac:Price><cbc:PriceAmount>15000.00</cbc:PriceAmount><cbc:BaseQuantity>17</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>
+            <cac:InvoiceLine><cbc:InvoicedQuantity>24</cbc:InvoicedQuantity><cbc:LineExtensionAmount>48000.00</cbc:LineExtensionAmount><cac:Price><cbc:PriceAmount>24000.00</cbc:PriceAmount><cbc:BaseQuantity>12</cbc:BaseQuantity></cac:Price></cac:InvoiceLine>
+        </Invoice>
+        XML;
+
+        $lines = (new SupplierInvoiceParser)->parse($xml)['lines'];
+
+        $this->assertSame(100000.0, $lines[0]['price']);
+        $this->assertSame(15000.0, $lines[1]['price']);
+        $this->assertSame(2000.0, $lines[2]['price']); // precio por docena: aquí sí se divide
+    }
+
     public function test_supplier_invoice_rejects_nonpositive_price_base_quantity(): void
     {
         $xml = <<<'XML'
@@ -261,6 +280,18 @@ class DianXmlTest extends TestCase
         $this->assertSame(str_repeat('a', 96), $xp->evaluate("string(//*[local-name()='DocumentReference']/*[local-name()='UUID'])"));
         $bundle = $this->certificate();
         $this->assertSignatureValid((new XadesSigner($bundle))->sign($built['xml'], 'third party'), $bundle);
+    }
+
+    public function test_credit_and_debit_notes_do_not_carry_withholding_tax_total(): void
+    {
+        // El esquema UBL de CreditNote y DebitNote no tiene WithholdingTaxTotal: la DIAN rechaza el documento (ZB01).
+        $ref = ['number' => 'SETP990000001', 'key' => str_repeat('a', 96), 'date' => '2026-10-14'];
+        foreach (['NC' => 'CreditNote', 'ND' => 'DebitNote'] as $kind => $root) {
+            $xml = (new UblBuilder)->build(['kind' => $kind, 'reference' => $ref] + $this->invoice())['xml'];
+            $this->assertStringContainsString('<'.$root.' ', $xml);
+            $this->assertStringNotContainsString('WithholdingTaxTotal', $xml);
+        }
+        $this->assertStringContainsString('WithholdingTaxTotal', (new UblBuilder)->build($this->invoice())['xml']);
     }
 
     private function payroll(): array
