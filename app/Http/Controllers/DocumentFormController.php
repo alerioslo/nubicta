@@ -227,7 +227,10 @@ class DocumentFormController extends Controller
     private function linkPurchaseSources(Request $request, PurchaseDocument $doc, ?DianInboxDocument $inbox = null): void
     {
         if ($inbox && $inbox->status === 'Pendiente') {
-            $inbox->update(['status' => 'Causada', 'purchase_document_id' => $doc->id]);
+            $inbox->update([
+                'status' => 'Causada', 'purchase_document_id' => $doc->id,
+                'causation_mode' => 'manual', 'mass_ready_at' => null,
+            ]);
             Attachment::copyFrom($doc, $inbox->xml_path, "{$inbox->number}.xml");
         }
         if ($support = \App\Models\ExpenseSupport::query()->where('status', 'Sin causar')->find((int) $request->input('support_id'))) {
@@ -278,7 +281,8 @@ class DocumentFormController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $key = $request->route()->defaults['form'];
-        [$doc, $message] = $this->persist($request, $key);
+        $persist = fn () => $this->persist($request, $key);
+        [$doc, $message] = $request->filled('inbox_id') ? DB::transaction($persist) : $persist();
 
         return match ($request->input('after')) {
             'nuevo' => redirect('/'.$key)->with('success', $message),
@@ -314,7 +318,7 @@ class DocumentFormController extends Controller
         $request->validate($rules, $messages);
         $inbox = null;
         if ($request->filled('inbox_id')) {
-            $inbox = DianInboxDocument::query()->where('status', 'Pendiente')->find((int) $request->input('inbox_id'));
+            $inbox = DianInboxDocument::query()->where('status', 'Pendiente')->lockForUpdate()->find((int) $request->input('inbox_id'));
             if (! $inbox || $inbox->document_class !== ($form['doc'] ?? null) || ! app(PurchaseInbox::class)->canCause($inbox)) {
                 throw ValidationException::withMessages(['items' => 'El documento DIAN ya fue causado o todavía no se puede causar.']);
             }

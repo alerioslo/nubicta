@@ -1,40 +1,92 @@
 <?php
 
 use App\Http\Controllers\Accounting\AccountController;
+use App\Http\Controllers\Accounting\BudgetController;
+use App\Http\Controllers\Accounting\ComplianceController;
+use App\Http\Controllers\Accounting\FinanceReportController;
+use App\Http\Controllers\Accounting\FixedAssetImportController;
+use App\Http\Controllers\Accounting\JournalController;
+use App\Http\Controllers\Accounting\LedgerController;
+use App\Http\Controllers\Accounting\ProcessesController;
+use App\Http\Controllers\Accounting\TaxReserveController;
+use App\Http\Controllers\Accounting\VerificationController;
+use App\Http\Controllers\ActiveCompanyController;
 use App\Http\Controllers\Api\LookupController;
+use App\Http\Controllers\AssistController;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\Auth\PasswordResetController;
+use App\Http\Controllers\Banks\BankController;
+use App\Http\Controllers\Banks\ReconciliationController;
 use App\Http\Controllers\Contacts\ContactController;
+use App\Http\Controllers\Contacts\ContactImportController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\DocumentController;
+use App\Http\Controllers\DocumentFormController;
+use App\Http\Controllers\IndicatorsController;
+use App\Http\Controllers\Inventory\CostingController;
+use App\Http\Controllers\Inventory\InventoryLinesImportController;
 use App\Http\Controllers\Inventory\ProductController;
+use App\Http\Controllers\Inventory\ProductImportController;
+use App\Http\Controllers\ModuleViewController;
+use App\Http\Controllers\Payroll\ElectronicPayrollController;
+use App\Http\Controllers\Payroll\PayrollController;
+use App\Http\Controllers\Payroll\PayrollImportController;
+use App\Http\Controllers\Payroll\PayrollRunController;
+use App\Http\Controllers\PermissionRequestController;
+use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\PublicDocumentController;
+use App\Http\Controllers\Purchases\DianInboxController;
+use App\Http\Controllers\Purchases\DianSupplierMappingController;
+use App\Http\Controllers\Purchases\PurchaseDocumentController;
+use App\Http\Controllers\Purchases\RadianEventController;
+use App\Http\Controllers\Purchases\XmlImportController;
+use App\Http\Controllers\Reports\GenericReportController;
 use App\Http\Controllers\Reports\MovementsController;
 use App\Http\Controllers\Reports\ReportsController;
-use App\Http\Controllers\Banks\BankController;
-use App\Http\Controllers\Payroll\PayrollController;
-use App\Http\Controllers\Sales\SalesDocumentController;
-use App\Http\Controllers\Sales\ReceiptController;
+use App\Http\Controllers\Sales\CrmTaskController;
+use App\Http\Controllers\Sales\MassSendController;
 use App\Http\Controllers\Sales\PortfolioController;
-use App\Http\Controllers\Purchases\PurchaseDocumentController;
-use App\Http\Controllers\Accounting\JournalController;
-use App\Http\Controllers\Settings\CatalogController;
-use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\Sales\ReceiptController;
+use App\Http\Controllers\Sales\RecurringInvoiceController;
+use App\Http\Controllers\Sales\SalesDocumentController;
 use App\Http\Controllers\Settings\AuditController;
+use App\Http\Controllers\Settings\BackupController;
+use App\Http\Controllers\Settings\CatalogController;
 use App\Http\Controllers\Settings\CompanyController;
+use App\Http\Controllers\Settings\DocumentClassController;
 use App\Http\Controllers\Settings\ElectronicInvoicingController;
+use App\Http\Controllers\Settings\NewCompanyController;
+use App\Http\Controllers\Settings\OpeningBalanceController;
+use App\Http\Controllers\Settings\PayrollSettingsController;
 use App\Http\Controllers\Settings\RoleController;
 use App\Http\Controllers\Settings\SettingsController;
+use App\Http\Controllers\Settings\SettingsPageController;
+use App\Http\Controllers\Settings\SuperadminController;
+use App\Http\Controllers\Settings\TaxController;
 use App\Http\Controllers\Settings\UserController;
+use App\Http\Controllers\Settings\VoucherImportController;
+use App\Models\Attachment;
+use App\Models\ExpenseSupport;
+use App\Reports\ReportRegistry;
+use App\Services\Accounting\OpeningBalances;
+use App\Services\Documents\DocumentLocator;
+use App\Support\CurrentCompany;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
 
-Route::get('/documentos-firmados/{id}/imprimir', [\App\Http\Controllers\DocumentController::class, 'signedPrint'])
+Route::get('/documentos-firmados/{id}/imprimir', [DocumentController::class, 'signedPrint'])
     ->whereNumber('id')->middleware('signed')->name('documents.signed-print');
-Route::get('/documento/{id}', \App\Http\Controllers\PublicDocumentController::class)
+Route::get('/documento/{id}', PublicDocumentController::class)
     ->whereNumber('id')->middleware(['signed', 'throttle:60,1'])->name('documents.public');
-Route::get('/nomina-firmada/{id}/imprimir', [\App\Http\Controllers\Payroll\ElectronicPayrollController::class, 'signedPrint'])
+Route::get('/nomina-firmada/{id}/imprimir', [ElectronicPayrollController::class, 'signedPrint'])
     ->whereNumber('id')->middleware('signed')->name('payroll.signed-print');
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', [LoginController::class, 'show'])->name('login');
     Route::post('/login', [LoginController::class, 'store']);
-    $pr = \App\Http\Controllers\Auth\PasswordResetController::class;
+    $pr = PasswordResetController::class;
     Route::get('/recuperar-contrasena', [$pr, 'request']);
     Route::post('/recuperar-contrasena', [$pr, 'send'])->middleware('throttle:5,1');
     Route::get('/restablecer-contrasena/{token}', [$pr, 'edit'])->name('password.reset');
@@ -43,33 +95,33 @@ Route::middleware('guest')->group(function () {
 
 Route::middleware('auth')->group(function () {
     Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
-    Route::post('/empresa-activa', [\App\Http\Controllers\ActiveCompanyController::class, 'store'])->name('empresa-activa');
+    Route::post('/empresa-activa', [ActiveCompanyController::class, 'store'])->name('empresa-activa');
 
     // Mi perfil: cada persona cambia sus propios datos (son los mismos en todas sus empresas).
-    Route::get('/mi-perfil', [\App\Http\Controllers\ProfileController::class, 'edit']);
-    Route::put('/mi-perfil', [\App\Http\Controllers\ProfileController::class, 'update']);
+    Route::get('/mi-perfil', [ProfileController::class, 'edit']);
+    Route::put('/mi-perfil', [ProfileController::class, 'update']);
 
     // "Pedir permiso": solicita al administrador que active un permiso. Sin can:, cualquier usuario puede pedir.
     // throttle evita que un usuario inunde de correos a los administradores.
-    Route::post('/permisos/solicitar', [\App\Http\Controllers\PermissionRequestController::class, 'store'])->middleware('throttle:20,1');
-    Route::get('/permisos/explicar', [\App\Http\Controllers\PermissionRequestController::class, 'explain']);
+    Route::post('/permisos/solicitar', [PermissionRequestController::class, 'store'])->middleware('throttle:20,1');
+    Route::get('/permisos/explicar', [PermissionRequestController::class, 'explain']);
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
-    Route::get('/inicio/indicadores', [\App\Http\Controllers\IndicatorsController::class, 'index']);
-    Route::get('/inicio/habilitaciones', [\App\Http\Controllers\IndicatorsController::class, 'enablement']);
+    Route::get('/inicio/indicadores', [IndicatorsController::class, 'index']);
+    Route::get('/inicio/habilitaciones', [IndicatorsController::class, 'enablement']);
 
     // Crear empresas es una capacidad global exclusiva de superadmins.
     Route::middleware('can:superadmin')->group(function () {
-        Route::get('/empresas/crear', [\App\Http\Controllers\Settings\NewCompanyController::class, 'create'])->name('empresas.crear');
-        Route::post('/empresas', [\App\Http\Controllers\Settings\NewCompanyController::class, 'store'])->name('empresas.store');
+        Route::get('/empresas/crear', [NewCompanyController::class, 'create'])->name('empresas.crear');
+        Route::post('/empresas', [NewCompanyController::class, 'store'])->name('empresas.store');
     });
 
     Route::prefix('configuracion')->group(function () {
         Route::get('/', [SettingsController::class, 'index']);
 
         Route::middleware('can:superadmin')->group(function () {
-            Route::get('/superadmins', [\App\Http\Controllers\Settings\SuperadminController::class, 'index']);
-            Route::post('/superadmins', [\App\Http\Controllers\Settings\SuperadminController::class, 'store']);
-            Route::delete('/superadmins/{user}', [\App\Http\Controllers\Settings\SuperadminController::class, 'destroy'])->whereNumber('user');
+            Route::get('/superadmins', [SuperadminController::class, 'index']);
+            Route::post('/superadmins', [SuperadminController::class, 'store']);
+            Route::delete('/superadmins/{user}', [SuperadminController::class, 'destroy'])->whereNumber('user');
         });
 
         Route::middleware('can:configuracion.empresa')->group(function () {
@@ -93,11 +145,11 @@ Route::middleware('auth')->group(function () {
             Route::get('/envios/{transmission}', [ElectronicInvoicingController::class, 'transmission'])->whereNumber('transmission');
         });
 
-        Route::get('/respaldos', [\App\Http\Controllers\Settings\BackupController::class, 'index']);
-        Route::post('/respaldos', [\App\Http\Controllers\Settings\BackupController::class, 'store']);
-        Route::post('/respaldos/restaurar', [\App\Http\Controllers\Settings\BackupController::class, 'restore']);
-        Route::get('/respaldos/{backup}/descargar', [\App\Http\Controllers\Settings\BackupController::class, 'download']);
-        Route::delete('/respaldos/{backup}', [\App\Http\Controllers\Settings\BackupController::class, 'destroy']);
+        Route::get('/respaldos', [BackupController::class, 'index']);
+        Route::post('/respaldos', [BackupController::class, 'store']);
+        Route::post('/respaldos/restaurar', [BackupController::class, 'restore']);
+        Route::get('/respaldos/{backup}/descargar', [BackupController::class, 'download']);
+        Route::delete('/respaldos/{backup}', [BackupController::class, 'destroy']);
         Route::middleware('can:configuracion.usuarios')->group(function () {
             Route::get('/usuarios', [UserController::class, 'index']);
             Route::get('/usuarios/crear', [UserController::class, 'create']);
@@ -119,38 +171,38 @@ Route::middleware('auth')->group(function () {
         Route::get('/auditoria', [AuditController::class, 'index'])->middleware('can:configuracion.auditoria');
 
         Route::middleware('can:configuracion.parametros')->group(function () {
-            Route::get('/nomina', [\App\Http\Controllers\Settings\PayrollSettingsController::class, 'edit']);
-            Route::put('/nomina', [\App\Http\Controllers\Settings\PayrollSettingsController::class, 'update']);
+            Route::get('/nomina', [PayrollSettingsController::class, 'edit']);
+            Route::put('/nomina', [PayrollSettingsController::class, 'update']);
 
             $pages = array_keys(config('settings_pages'));
-            Route::get('/ajustes/{page}', [\App\Http\Controllers\Settings\SettingsPageController::class, 'show'])->whereIn('page', $pages);
-            Route::put('/ajustes/{page}', [\App\Http\Controllers\Settings\SettingsPageController::class, 'update'])->whereIn('page', $pages);
+            Route::get('/ajustes/{page}', [SettingsPageController::class, 'show'])->whereIn('page', $pages);
+            Route::put('/ajustes/{page}', [SettingsPageController::class, 'update'])->whereIn('page', $pages);
 
-            $kinds = array_keys(\App\Http\Controllers\Settings\OpeningBalanceController::KINDS);
-            Route::get('/saldos-iniciales/{kind}', [\App\Http\Controllers\Settings\OpeningBalanceController::class, 'show'])->whereIn('kind', $kinds);
-            Route::post('/saldos-iniciales/{kind}', [\App\Http\Controllers\Settings\OpeningBalanceController::class, 'import'])->whereIn('kind', $kinds);
+            $kinds = array_keys(OpeningBalanceController::KINDS);
+            Route::get('/saldos-iniciales/{kind}', [OpeningBalanceController::class, 'show'])->whereIn('kind', $kinds);
+            Route::post('/saldos-iniciales/{kind}', [OpeningBalanceController::class, 'import'])->whereIn('kind', $kinds);
         });
 
         Route::middleware('can:configuracion.parametros')->group(function () {
-            Route::get('/impuestos', [\App\Http\Controllers\Settings\TaxController::class, 'index']);
-            Route::post('/impuestos', [\App\Http\Controllers\Settings\TaxController::class, 'store']);
-            Route::put('/impuestos/{id}', [\App\Http\Controllers\Settings\TaxController::class, 'update'])->whereNumber('id');
-            Route::delete('/impuestos/{id}', [\App\Http\Controllers\Settings\TaxController::class, 'destroy'])->whereNumber('id');
+            Route::get('/impuestos', [TaxController::class, 'index']);
+            Route::post('/impuestos', [TaxController::class, 'store']);
+            Route::put('/impuestos/{id}', [TaxController::class, 'update'])->whereNumber('id');
+            Route::delete('/impuestos/{id}', [TaxController::class, 'destroy'])->whereNumber('id');
 
-            $pi = \App\Http\Controllers\Payroll\PayrollImportController::class;
-            $piKinds = array_keys(\App\Http\Controllers\Payroll\PayrollImportController::KINDS);
+            $pi = PayrollImportController::class;
+            $piKinds = array_keys(PayrollImportController::KINDS);
             Route::get('/nomina/importacion/{kind}', [$pi, 'show'])->whereIn('kind', $piKinds);
             Route::get('/nomina/importacion/{kind}/plantilla', [$pi, 'template'])->whereIn('kind', $piKinds);
             Route::post('/nomina/importacion/{kind}', [$pi, 'upload'])->whereIn('kind', $piKinds);
             Route::post('/nomina/importacion/{kind}/confirmar', [$pi, 'confirm'])->whereIn('kind', $piKinds);
 
-            $vi = \App\Http\Controllers\Settings\VoucherImportController::class;
+            $vi = VoucherImportController::class;
             Route::get('/importacion-comprobantes', [$vi, 'show']);
             Route::get('/importacion-comprobantes/plantilla', [$vi, 'template']);
             Route::post('/importacion-comprobantes', [$vi, 'upload']);
             Route::post('/importacion-comprobantes/confirmar', [$vi, 'confirm']);
 
-            $dc = \App\Http\Controllers\Settings\DocumentClassController::class;
+            $dc = DocumentClassController::class;
             $classes = array_keys(config('document_classes'));
             Route::get('/documentos/{class}', [$dc, 'index'])->whereIn('class', $classes);
             Route::get('/documentos/{class}/crear', [$dc, 'create'])->whereIn('class', $classes);
@@ -186,8 +238,8 @@ Route::middleware('auth')->group(function () {
         Route::get('/excel', [ContactController::class, 'export'])->middleware('can:terceros.exportar');
         Route::get('/crear', [ContactController::class, 'create'])->middleware('can:terceros.crear');
         Route::post('/', [ContactController::class, 'store'])->middleware('can:terceros.crear');
-        $ci = \App\Http\Controllers\Contacts\ContactImportController::class;
-        $ciKinds = array_keys(\App\Http\Controllers\Contacts\ContactImportController::KINDS);
+        $ci = ContactImportController::class;
+        $ciKinds = array_keys(ContactImportController::KINDS);
         Route::middleware('can:terceros.crear')->group(function () use ($ci, $ciKinds) {
             Route::get('/importar/{kind}', [$ci, 'show'])->whereIn('kind', $ciKinds);
             Route::get('/importar/{kind}/plantilla', [$ci, 'template'])->whereIn('kind', $ciKinds);
@@ -212,28 +264,28 @@ Route::middleware('auth')->group(function () {
         Route::get('/combos', [ProductController::class, 'combos']);
         Route::post('/{product}/estado', [ProductController::class, 'toggle'])->whereNumber('product')->middleware('can:inventario.editar');
         Route::post('/{product}/eliminar', [ProductController::class, 'destroy'])->whereNumber('product')->middleware('can:inventario.editar');
-        $import = \App\Http\Controllers\Inventory\ProductImportController::class;
+        $import = ProductImportController::class;
         Route::middleware('can:inventario.crear')->group(function () use ($import) {
             Route::get('/importar', [$import, 'show']);
             Route::get('/importar/plantilla', [$import, 'template']);
             Route::get('/importar/existentes', [$import, 'existing']);
             Route::post('/importar', [$import, 'upload']);
             Route::post('/importar/confirmar', [$import, 'confirm']);
-            $lines = \App\Http\Controllers\Inventory\InventoryLinesImportController::class;
+            $lines = InventoryLinesImportController::class;
             Route::get('/lineas-excel/{kind}/plantilla', [$lines, 'template'])->whereIn('kind', ['conteo', 'ajuste']);
             Route::post('/lineas-excel/{kind}', [$lines, 'parse'])->whereIn('kind', ['conteo', 'ajuste']);
         });
-        $cost = \App\Http\Controllers\Inventory\CostingController::class;
+        $cost = CostingController::class;
         Route::post('/costeo/{year}/{month}', [$cost, 'run'])->whereNumber(['year', 'month'])->middleware('can:inventario.editar');
         Route::get('/costeo/{year}/{month}/excel', [$cost, 'excel'])->whereNumber(['year', 'month']);
     });
 
     Route::prefix('ventas')->middleware('can:ventas.ver')->group(function () {
-        Route::get('/envio-masivo', [\App\Http\Controllers\Sales\MassSendController::class, 'index']);
-        Route::get('/envio-masivo/imprimir', [\App\Http\Controllers\DocumentController::class, 'batch']);
-        Route::post('/envio-masivo/enviar', [\App\Http\Controllers\Sales\MassSendController::class, 'send']);
+        Route::get('/envio-masivo', [MassSendController::class, 'index']);
+        Route::get('/envio-masivo/imprimir', [DocumentController::class, 'batch']);
+        Route::post('/envio-masivo/enviar', [MassSendController::class, 'send']);
 
-        $crm = \App\Http\Controllers\Sales\CrmTaskController::class;
+        $crm = CrmTaskController::class;
         Route::get('/seguimiento-comercial', [$crm, 'index']);
         Route::get('/seguimiento-comercial/crear', [$crm, 'create']);
         Route::post('/seguimiento-comercial', [$crm, 'store']);
@@ -242,7 +294,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/seguimiento-comercial/{task}/terminar', [$crm, 'toggle'])->whereNumber('task');
         Route::post('/seguimiento-comercial/{task}/eliminar', [$crm, 'destroy'])->whereNumber('task');
 
-        $rec = \App\Http\Controllers\Sales\RecurringInvoiceController::class;
+        $rec = RecurringInvoiceController::class;
         Route::get('/facturas-recurrentes', [$rec, 'index']);
         Route::get('/facturas-recurrentes/excel', [$rec, 'excel']);
         Route::middleware('can:ventas.crear')->group(function () use ($rec) {
@@ -257,7 +309,7 @@ Route::middleware('auth')->group(function () {
     });
 
     Route::prefix('contabilidad')->middleware('can:contabilidad.ver')->group(function () {
-        $b = \App\Http\Controllers\Accounting\BudgetController::class;
+        $b = BudgetController::class;
         Route::get('/presupuesto', [$b, 'index']);
         Route::get('/presupuesto/{budget}', [$b, 'show'])->whereNumber('budget');
         Route::middleware('can:contabilidad.crear')->group(function () use ($b) {
@@ -268,7 +320,7 @@ Route::middleware('auth')->group(function () {
             Route::post('/presupuesto/{budget}/eliminar', [$b, 'destroy'])->whereNumber('budget');
         });
 
-        $cc = \App\Http\Controllers\Accounting\ComplianceController::class;
+        $cc = ComplianceController::class;
         Route::get('/cumplimiento', [$cc, 'index']);
         Route::middleware('can:contabilidad.editar')->group(function () use ($cc) {
             Route::post('/cumplimiento/generar', [$cc, 'generate']);
@@ -276,15 +328,15 @@ Route::middleware('auth')->group(function () {
             Route::put('/cumplimiento/{id}', [$cc, 'update'])->whereNumber('id');
             Route::delete('/cumplimiento/{id}', [$cc, 'destroy'])->whereNumber('id');
         });
-        $trc = \App\Http\Controllers\Accounting\TaxReserveController::class;
+        $trc = TaxReserveController::class;
         Route::get('/reserva-impuestos', [$trc, 'index']);
         Route::post('/reserva-impuestos/ajustes', [$trc, 'settings'])->middleware('can:configuracion.empresa');
         Route::post('/reserva-impuestos/separar', [$trc, 'separate'])->middleware('can:bancos.crear');
-        $fr = \App\Http\Controllers\Accounting\FinanceReportController::class;
+        $fr = FinanceReportController::class;
         Route::get('/margen-productos', [$fr, 'margins']);
         Route::get('/flujo-caja', [$fr, 'cashFlow']);
 
-        $pc = \App\Http\Controllers\Accounting\ProcessesController::class;
+        $pc = ProcessesController::class;
         Route::get('/comprobantes-favoritos', [$pc, 'favorites']);
         Route::get('/medios-magneticos', [$pc, 'exogenous']);
         Route::get('/medios-municipales', [$pc, 'municipal']);
@@ -305,13 +357,13 @@ Route::middleware('auth')->group(function () {
             Route::post('/borrado-masivo', [$pc, 'massDeleteStore']);
         });
 
-        $vc = \App\Http\Controllers\Accounting\VerificationController::class;
+        $vc = VerificationController::class;
         Route::get('/verifica-documentos', [$vc, 'index']);
         Route::get('/verifica-documentos/excel', [$vc, 'excel']);
         Route::post('/verifica-documentos', [$vc, 'store'])->middleware('can:contabilidad.cerrar_periodo');
 
-        $ob = \App\Http\Controllers\Accounting\OpeningBalanceController::class;
-        $obKinds = array_keys(\App\Services\Accounting\OpeningBalances::KINDS);
+        $ob = App\Http\Controllers\Accounting\OpeningBalanceController::class;
+        $obKinds = array_keys(OpeningBalances::KINDS);
         Route::middleware('can:contabilidad.crear')->group(function () use ($ob, $obKinds) {
             Route::get('/saldos-iniciales/{kind}', [$ob, 'create'])->whereIn('kind', $obKinds);
             Route::post('/saldos-iniciales/{kind}', [$ob, 'store'])->whereIn('kind', $obKinds);
@@ -319,7 +371,7 @@ Route::middleware('auth')->group(function () {
             Route::post('/saldos-iniciales/{kind}/excel', [$ob, 'excel'])->whereIn('kind', $obKinds);
         });
 
-        $fa = \App\Http\Controllers\Accounting\FixedAssetImportController::class;
+        $fa = FixedAssetImportController::class;
         Route::middleware('can:contabilidad.crear')->group(function () use ($fa) {
             Route::get('/activos-fijos/importar', [$fa, 'show']);
             Route::get('/activos-fijos/importar/plantilla', [$fa, 'template']);
@@ -335,21 +387,21 @@ Route::middleware('auth')->group(function () {
     Route::middleware('can:contabilidad.ver')->group(function () {
         Route::get('/contabilidad/comprobantes', [JournalController::class, 'index']);
         Route::get('/contabilidad/comprobantes/{journal}', [JournalController::class, 'show'])->whereNumber('journal');
-        Route::get('/contabilidad/libro-auxiliar', [\App\Http\Controllers\Accounting\LedgerController::class, 'auxiliary']);
-        Route::get('/contabilidad/balance-prueba', [\App\Http\Controllers\Accounting\LedgerController::class, 'trialBalance']);
-        Route::get('/contabilidad/libro-mayor', [\App\Http\Controllers\Accounting\LedgerController::class, 'generalLedger']);
-        Route::get('/contabilidad/libro-diario', [\App\Http\Controllers\Accounting\LedgerController::class, 'journalBook']);
-        Route::get('/contabilidad/situacion-financiera', [\App\Http\Controllers\Accounting\LedgerController::class, 'financialPosition']);
-        Route::get('/contabilidad/estado-resultados', [\App\Http\Controllers\Accounting\LedgerController::class, 'incomeStatement']);
+        Route::get('/contabilidad/libro-auxiliar', [LedgerController::class, 'auxiliary']);
+        Route::get('/contabilidad/balance-prueba', [LedgerController::class, 'trialBalance']);
+        Route::get('/contabilidad/libro-mayor', [LedgerController::class, 'generalLedger']);
+        Route::get('/contabilidad/libro-diario', [LedgerController::class, 'journalBook']);
+        Route::get('/contabilidad/situacion-financiera', [LedgerController::class, 'financialPosition']);
+        Route::get('/contabilidad/estado-resultados', [LedgerController::class, 'incomeStatement']);
     });
 
     Route::get('/reportes', [ReportsController::class, 'index'])->middleware('can:reportes.ver');
-    Route::get('/reportes/{slug}', [\App\Http\Controllers\Reports\GenericReportController::class, 'show'])
-        ->whereIn('slug', array_keys(\App\Reports\ReportRegistry::all()))->middleware('can:reportes.ver');
+    Route::get('/reportes/{slug}', [GenericReportController::class, 'show'])
+        ->whereIn('slug', array_keys(ReportRegistry::all()))->middleware('can:reportes.ver');
     Route::get('/bancos', [BankController::class, 'index'])->middleware('can:bancos.ver');
     Route::get('/bancos/excel', [BankController::class, 'excel'])->middleware('can:bancos.ver');
     Route::prefix('bancos/conciliacion')->group(function () {
-        $c = \App\Http\Controllers\Banks\ReconciliationController::class;
+        $c = ReconciliationController::class;
         Route::get('/', [$c, 'index'])->middleware('can:bancos.ver');
         Route::post('/importar', [$c, 'import'])->middleware('can:bancos.crear');
         Route::post('/auto', [$c, 'auto'])->middleware('can:bancos.editar');
@@ -362,7 +414,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/', [PayrollController::class, 'runs']);
         Route::get('/empleados', [PayrollController::class, 'employees']);
         Route::get('/documentos', [PayrollController::class, 'documents']);
-        $ne = \App\Http\Controllers\Payroll\ElectronicPayrollController::class;
+        $ne = ElectronicPayrollController::class;
         Route::post('/documentos/generar', [$ne, 'generate'])->middleware('can:nomina.liquidar');
         Route::post('/documentos/enviar', [$ne, 'send'])->middleware('can:nomina.liquidar');
         Route::get('/documentos/{id}', [$ne, 'show'])->whereNumber('id');
@@ -375,7 +427,7 @@ Route::middleware('auth')->group(function () {
         Route::put('/documentos/{id}/correo', [$ne, 'updateEmail'])->whereNumber('id')->middleware('can:nomina.liquidar');
         Route::put('/documentos/configuracion', [$ne, 'updateConfig'])->middleware('can:nomina.liquidar');
 
-        $p = \App\Http\Controllers\Payroll\PayrollRunController::class;
+        $p = PayrollRunController::class;
         Route::get('/crear', [$p, 'create'])->middleware('can:nomina.crear');
         Route::post('/', [$p, 'store'])->middleware('can:nomina.crear');
         Route::get('/pila', [$p, 'pila']);
@@ -404,10 +456,10 @@ Route::middleware('auth')->group(function () {
         Route::get('/excel', [MovementsController::class, 'export'])->middleware('can:movimientos.exportar');
     });
 
-    Route::get('/ayuda', [\App\Http\Controllers\AssistController::class, 'help']);
+    Route::get('/ayuda', [AssistController::class, 'help']);
     Route::prefix('api')->group(function () {
-        Route::get('/buscar-global', [\App\Http\Controllers\AssistController::class, 'search']);
-        Route::get('/notificaciones', [\App\Http\Controllers\AssistController::class, 'notifications']);
+        Route::get('/buscar-global', [AssistController::class, 'search']);
+        Route::get('/notificaciones', [AssistController::class, 'notifications']);
         Route::get('/cuentas', [LookupController::class, 'accounts']);
         Route::get('/municipios', [LookupController::class, 'municipalities']);
         Route::get('/terceros', [ContactController::class, 'search']);
@@ -423,60 +475,72 @@ Route::middleware('auth')->group(function () {
         Route::get('/buscar/documentos/{id}/encabezado', [LookupController::class, 'documentHeader'])->whereNumber('id');
     });
 
-    Route::prefix('documentos/{kind}/{id}')->whereIn('kind', array_keys(\App\Services\Documents\DocumentLocator::KINDS))->whereNumber('id')->group(function () {
-        Route::get('/', [\App\Http\Controllers\DocumentController::class, 'show']);
-        Route::post('/anular', [\App\Http\Controllers\DocumentController::class, 'annul']);
-        Route::post('/eliminar', [\App\Http\Controllers\DocumentController::class, 'destroy']);
-        Route::get('/xml', [\App\Http\Controllers\DocumentController::class, 'xml']);
-        Route::get('/imprimir', [\App\Http\Controllers\DocumentController::class, 'print']);
-        Route::post('/favorito', [\App\Http\Controllers\DocumentController::class, 'favorite']);
-        Route::post('/estado', [\App\Http\Controllers\DocumentController::class, 'quoteStatus']);
-        Route::post('/correo', [\App\Http\Controllers\DocumentController::class, 'mail']);
-        Route::post('/dian', [\App\Http\Controllers\DocumentController::class, 'resendDian']);
-        Route::post('/actualizar-dian', [\App\Http\Controllers\DocumentController::class, 'refreshDian']);
-        Route::post('/enlace', [\App\Http\Controllers\DocumentController::class, 'shareLink']);
-        Route::post('/cobranza', [\App\Http\Controllers\DocumentController::class, 'collection']);
-        Route::post('/adjuntos', [\App\Http\Controllers\DocumentController::class, 'attach']);
-        Route::get('/editar', [\App\Http\Controllers\DocumentFormController::class, 'edit']);
-        Route::post('/editar', [\App\Http\Controllers\DocumentFormController::class, 'update']);
+    Route::prefix('documentos/{kind}/{id}')->whereIn('kind', array_keys(DocumentLocator::KINDS))->whereNumber('id')->group(function () {
+        Route::get('/', [DocumentController::class, 'show']);
+        Route::post('/anular', [DocumentController::class, 'annul']);
+        Route::post('/eliminar', [DocumentController::class, 'destroy']);
+        Route::get('/xml', [DocumentController::class, 'xml']);
+        Route::get('/imprimir', [DocumentController::class, 'print']);
+        Route::post('/favorito', [DocumentController::class, 'favorite']);
+        Route::post('/estado', [DocumentController::class, 'quoteStatus']);
+        Route::post('/correo', [DocumentController::class, 'mail']);
+        Route::post('/dian', [DocumentController::class, 'resendDian']);
+        Route::post('/actualizar-dian', [DocumentController::class, 'refreshDian']);
+        Route::post('/enlace', [DocumentController::class, 'shareLink']);
+        Route::post('/cobranza', [DocumentController::class, 'collection']);
+        Route::post('/adjuntos', [DocumentController::class, 'attach']);
+        Route::get('/editar', [DocumentFormController::class, 'edit']);
+        Route::post('/editar', [DocumentFormController::class, 'update']);
     });
 
     Route::get('/adjuntos/{id}', function (int $id) {
-        $file = \App\Models\Attachment::findOrFail($id);
+        $file = Attachment::findOrFail($id);
         if ($owner = $file->attachable) {
-            \Illuminate\Support\Facades\Gate::authorize(\App\Services\Documents\DocumentLocator::module($owner).'.ver');
+            Gate::authorize(DocumentLocator::module($owner).'.ver');
         }
 
-        return \Illuminate\Support\Facades\Storage::disk('local')->download($file->path, $file->name);
+        return Storage::disk('local')->download($file->path, $file->name);
     })->whereNumber('id');
 
-    Route::get('/bandeja-dian', [\App\Http\Controllers\Purchases\DianInboxController::class, 'index'])->middleware('can:compras.ver');
-    Route::post('/bandeja-dian/sincronizar', [\App\Http\Controllers\Purchases\DianInboxController::class, 'sync'])->middleware('can:compras.crear');
-    Route::get('/bandeja-dian/{id}/xml', [\App\Http\Controllers\Purchases\DianInboxController::class, 'xml'])->whereNumber('id')->middleware('can:compras.ver');
-    Route::get('/compras/soporte-legalizar', [\App\Http\Controllers\ModuleViewController::class, 'supportsPage'])->middleware('can:compras.ver');
-    Route::get('/compras/soporte-legalizar/excel', [\App\Http\Controllers\ModuleViewController::class, 'supportsExcel'])->middleware('can:compras.ver');
-    Route::post('/compras/soporte-legalizar', function (\Illuminate\Http\Request $request) {
+    Route::get('/bandeja-dian', [DianInboxController::class, 'index'])->middleware('can:compras.ver');
+    Route::post('/bandeja-dian/sincronizar', [DianInboxController::class, 'sync'])->middleware('can:compras.crear');
+    Route::post('/bandeja-dian/preprocesar-masiva', [DianInboxController::class, 'preprocessMass'])->middleware('can:compras.crear');
+    Route::post('/bandeja-dian/causar-masiva', [DianInboxController::class, 'causeMass'])->middleware('can:compras.crear');
+    Route::post('/bandeja-dian/{id}/exclusion-masiva', [DianInboxController::class, 'excludeFromMass'])->whereNumber('id')->middleware('can:compras.crear');
+    Route::get('/bandeja-dian/{id}/xml', [DianInboxController::class, 'xml'])->whereNumber('id')->middleware('can:compras.ver');
+    Route::get('/bandeja-dian/reglas', [DianSupplierMappingController::class, 'index'])->middleware('can:compras.ver');
+    Route::get('/bandeja-dian/reglas/proveedores', [DianSupplierMappingController::class, 'suppliers'])->middleware('can:compras.ver');
+    Route::get('/bandeja-dian/reglas/items', [DianSupplierMappingController::class, 'items'])->middleware('can:compras.ver');
+    Route::get('/bandeja-dian/reglas/formas-pago', [DianSupplierMappingController::class, 'paymentMethods'])->middleware('can:compras.ver');
+    Route::post('/bandeja-dian/reglas/confirmacion-masiva', [DianSupplierMappingController::class, 'massAssignmentChallenge'])->middleware('can:compras.crear');
+    Route::post('/bandeja-dian/reglas', [DianSupplierMappingController::class, 'saveRule'])->middleware('can:compras.crear');
+    Route::put('/bandeja-dian/reglas/{id}', [DianSupplierMappingController::class, 'saveRule'])->whereNumber('id')->middleware('can:compras.crear');
+    Route::delete('/bandeja-dian/reglas/{id}', [DianSupplierMappingController::class, 'deleteRule'])->whereNumber('id')->middleware('can:compras.crear');
+    Route::post('/bandeja-dian/reglas/forma-pago', [DianSupplierMappingController::class, 'savePayment'])->middleware('can:compras.crear');
+    Route::get('/compras/soporte-legalizar', [ModuleViewController::class, 'supportsPage'])->middleware('can:compras.ver');
+    Route::get('/compras/soporte-legalizar/excel', [ModuleViewController::class, 'supportsExcel'])->middleware('can:compras.ver');
+    Route::post('/compras/soporte-legalizar', function (Request $request) {
         $request->validate(['file' => ['required', 'file', 'max:10240']], ['file.required' => 'Selecciona el archivo del soporte', 'file.max' => 'El soporte no puede superar 10 MB']);
         $file = $request->file('file');
-        \App\Models\ExpenseSupport::create([
+        ExpenseSupport::create([
             'user_id' => auth()->id(), 'name' => mb_substr($file->getClientOriginalName(), 0, 255), 'size' => $file->getSize(),
-            'path' => $file->store('soportes/'.\App\Support\CurrentCompany::id(), 'local'),
+            'path' => $file->store('soportes/'.CurrentCompany::id(), 'local'),
         ]);
 
         return back()->with('success', 'Se cargó el soporte. Pulsa Causar para registrarlo como factura de compra.');
     })->middleware('can:compras.crear');
     Route::get('/compras/soporte-legalizar/{id}', function (int $id) {
-        $s = \App\Models\ExpenseSupport::query()->findOrFail($id);
+        $s = ExpenseSupport::query()->findOrFail($id);
 
-        return \Illuminate\Support\Facades\Storage::disk('local')->download($s->path, $s->name);
+        return Storage::disk('local')->download($s->path, $s->name);
     })->whereNumber('id')->middleware('can:compras.ver');
     Route::post('/compras/soporte-legalizar/{id}/eliminar', function (int $id) {
-        \App\Models\ExpenseSupport::query()->where('status', 'Sin causar')->findOrFail($id)->delete();
+        ExpenseSupport::query()->where('status', 'Sin causar')->findOrFail($id)->delete();
 
         return back()->with('success', 'Se eliminó el soporte.');
     })->whereNumber('id')->middleware('can:compras.crear');
     Route::prefix('compras/registro-eventos')->group(function () {
-        $r = \App\Http\Controllers\Purchases\RadianEventController::class;
+        $r = RadianEventController::class;
         Route::get('/', [$r, 'index'])->middleware('can:compras.ver');
         Route::post('/', [$r, 'store'])->middleware('can:compras.crear');
         Route::post('/{id}/mercancia', [$r, 'goods'])->whereNumber('id')->middleware('can:compras.crear');
@@ -485,13 +549,13 @@ Route::middleware('auth')->group(function () {
         Route::delete('/{id}', [$r, 'destroy'])->whereNumber('id')->middleware('can:compras.crear');
         Route::get('/{id}/xml/{index}', [$r, 'xml'])->whereNumber(['id', 'index'])->middleware('can:compras.ver');
     });
-    Route::get('/compras/importar-xml', [\App\Http\Controllers\Purchases\XmlImportController::class, 'create'])->middleware('can:compras.crear');
-    Route::post('/compras/importar-xml', [\App\Http\Controllers\Purchases\XmlImportController::class, 'store'])->middleware('can:compras.crear');
-    Route::post('/compras/importar-xml/{id}/vincular-ia', [\App\Http\Controllers\Purchases\XmlImportController::class, 'match'])->whereNumber('id')->middleware('can:compras.crear');
+    Route::get('/compras/importar-xml', [XmlImportController::class, 'create'])->middleware('can:compras.crear');
+    Route::post('/compras/importar-xml', [XmlImportController::class, 'store'])->middleware('can:compras.crear');
+    Route::post('/compras/importar-xml/{id}/vincular-ia', [XmlImportController::class, 'match'])->whereNumber('id')->middleware('can:compras.crear');
 
-    foreach (\App\Http\Controllers\DocumentFormController::FORMS as $uri => $form) {
-        Route::get($uri, [\App\Http\Controllers\DocumentFormController::class, 'create'])->middleware("can:{$form['perm']}")->defaults('form', $uri);
-        Route::post($uri, [\App\Http\Controllers\DocumentFormController::class, 'store'])->middleware("can:{$form['perm']}")->defaults('form', $uri);
+    foreach (DocumentFormController::FORMS as $uri => $form) {
+        Route::get($uri, [DocumentFormController::class, 'create'])->middleware("can:{$form['perm']}")->defaults('form', $uri);
+        Route::post($uri, [DocumentFormController::class, 'store'])->middleware("can:{$form['perm']}")->defaults('form', $uri);
     }
 
     Route::redirect('/contabilidad', '/contabilidad/cuentas');
@@ -501,14 +565,14 @@ Route::middleware('auth')->group(function () {
     Route::get('/compras/proveedores', [PortfolioController::class, 'suppliers'])->middleware('can:compras.ver');
     Route::get('/compras/proveedores/{contact}', [PortfolioController::class, 'supplierStatement'])->whereNumber('contact')->middleware('can:compras.ver');
 
-    foreach (\App\Http\Controllers\ModuleViewController::processRoutes() as $uri) {
-        Route::get('/'.$uri, [\App\Http\Controllers\ModuleViewController::class, 'processes'])->middleware('can:'.explode('/', $uri)[0].'.ver');
+    foreach (ModuleViewController::processRoutes() as $uri) {
+        Route::get('/'.$uri, [ModuleViewController::class, 'processes'])->middleware('can:'.explode('/', $uri)[0].'.ver');
     }
-    Route::get('/productos/documentos/excel', [\App\Http\Controllers\ModuleViewController::class, 'excel'])->middleware('can:inventario.ver_costos');
-    Route::get('/ventas/remisiones/excel', [\App\Http\Controllers\ModuleViewController::class, 'excel'])->middleware('can:ventas.ver');
-    Route::get('/ventas/cotizaciones/excel', [\App\Http\Controllers\ModuleViewController::class, 'excel'])->middleware('can:ventas.ver');
-    foreach (\App\Http\Controllers\ModuleViewController::routes() as $uri) {
-        Route::get('/'.$uri, [\App\Http\Controllers\ModuleViewController::class, 'show'])
+    Route::get('/productos/documentos/excel', [ModuleViewController::class, 'excel'])->middleware('can:inventario.ver_costos');
+    Route::get('/ventas/remisiones/excel', [ModuleViewController::class, 'excel'])->middleware('can:ventas.ver');
+    Route::get('/ventas/cotizaciones/excel', [ModuleViewController::class, 'excel'])->middleware('can:ventas.ver');
+    foreach (ModuleViewController::routes() as $uri) {
+        Route::get('/'.$uri, [ModuleViewController::class, 'show'])
             ->middleware('can:'.(['bandeja-dian' => 'compras', 'productos' => 'inventario'][explode('/', $uri)[0]] ?? explode('/', $uri)[0]).'.ver');
     }
 });

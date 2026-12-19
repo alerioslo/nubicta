@@ -15,7 +15,10 @@ class DianInboxDocument extends Model
 
     protected function casts(): array
     {
-        return ['issue_date' => 'date', 'total' => 'decimal:2', 'product_matches' => 'array'];
+        return [
+            'issue_date' => 'date', 'total' => 'decimal:2', 'product_matches' => 'array',
+            'mass_excluded' => 'boolean', 'mass_excluded_at' => 'datetime', 'mass_ready_at' => 'datetime',
+        ];
     }
 
     public function relatedDocument(): BelongsTo
