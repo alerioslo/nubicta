@@ -572,7 +572,7 @@ async function submit(action) {
                             <input v-model="doc.supplier_prefix" class="doc-input" />
                             <input v-model="doc.supplier_number" class="doc-input" placeholder="Consecutivo" />
                         </div>
-                        <span v-else class="text-[11.5px]">{{ doc.related_label.split(' - ')[0] }}</span>
+                        <span v-else class="text-[11.5px]">{{ doc.related_label ? doc.related_label.split(' - ')[0] : 'Sin documento base' }}</span>
                     </div>
                     <div v-if="f.cost_center" class="grid grid-cols-[76px_1fr] items-start gap-[8px]">
                         <span class="doc-label">Centro de costo</span>

@@ -104,18 +104,15 @@ class PurchaseInbox
         if (blank($data['supplier']['nit'])) {
             throw new RuntimeException("El documento {$data['number']} no incluye el NIT del proveedor.");
         }
-        if (in_array($data['document_class'], ['NC', 'ND', 'NA'], true) && blank($data['related_cufe'])) {
-            throw new RuntimeException("La nota {$data['number']} no incluye el CUFE/CUDE del documento que modifica.");
-        }
         $purchase = in_array($data['document_class'], ['FC', 'DS'], true)
             ? ($this->existingPurchaseByElectronicKey((string) $data['cufe'])
                 ?? $this->existingPurchase((string) $data['supplier']['nit'], (string) $data['number']))
             : null;
 
         if ($existing = DianInboxDocument::query()->where('cufe', $data['cufe'])->first()) {
-            $legacyNote = in_array($data['document_class'], ['NC', 'ND', 'NA'], true) && blank($existing->related_cufe);
+            $referenceAdded = blank($existing->related_cufe) && filled($data['related_cufe']);
             $updates = [];
-            if ($existing->document_class !== $data['document_class'] || blank($existing->related_cufe) && filled($data['related_cufe'])) {
+            if ($existing->document_class !== $data['document_class'] || $referenceAdded) {
                 $updates = [
                     'kind' => $data['kind'], 'document_class' => $data['document_class'],
                     'related_cufe' => $data['related_cufe'] ?: null,
@@ -124,7 +121,7 @@ class PurchaseInbox
             if ($purchase) {
                 $updates['status'] = 'Causada';
                 $updates['purchase_document_id'] = $purchase;
-            } elseif ($legacyNote) {
+            } elseif ($referenceAdded) {
                 $updates['status'] = 'Pendiente';
                 $updates['purchase_document_id'] = null;
             }
@@ -257,8 +254,10 @@ class PurchaseInbox
             if (! $this->canCause($doc)) {
                 throw new RuntimeException('Primero debes causar la factura o documento soporte que modifica esta nota.');
             }
-            $relatedInbox = DianInboxDocument::query()->where('cufe', $doc->related_cufe)->firstOrFail();
-            $relatedPurchase = PurchaseDocument::query()->findOrFail($relatedInbox->purchase_document_id);
+            if (filled($doc->related_cufe)) {
+                $relatedInbox = DianInboxDocument::query()->where('cufe', $doc->related_cufe)->firstOrFail();
+                $relatedPurchase = PurchaseDocument::query()->findOrFail($relatedInbox->purchase_document_id);
+            }
         }
         $purchaseType = $doc->document_class;
 
@@ -324,8 +323,11 @@ class PurchaseInbox
         if (in_array($doc->document_class, ['FC', 'DS'], true)) {
             return true;
         }
-        if (! in_array($doc->document_class, ['NC', 'ND', 'NA'], true) || blank($doc->related_cufe)) {
+        if (! in_array($doc->document_class, ['NC', 'ND', 'NA'], true)) {
             return false;
+        }
+        if (blank($doc->related_cufe)) {
+            return true;
         }
         $base = DianInboxDocument::query()->where('cufe', $doc->related_cufe)->first();
         if (! $base || $base->status !== 'Causada' || ! in_array($base->document_class, ['FC', 'DS'], true)) {
