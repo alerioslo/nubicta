@@ -3,6 +3,7 @@ import { computed, reactive, ref } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import DocSearch from '../../Components/Forms/DocSearch.vue';
 import Pager from '../../Components/Pager.vue';
+import { confirmDialog } from '../../composables/dialog';
 
 const props = defineProps({
     rules: Object, payments: Object, filters: Object, mappingFilters: Object, paymentFilters: Object,
@@ -119,10 +120,24 @@ function syncSupplierForms() {
     paymentForm.supplier_name = supplierName.value;
 }
 function setSource(item) {
+    ruleForm.mass_assign = false;
+    ruleForm.bulk_confirmation = '';
+    massChallenges.mapping = '';
     sourceIsDefault.value = false;
     ruleForm.source_key = item?.id ?? '';
     ruleForm.source_code = item?.source_code ?? '';
     ruleForm.source_description = item?.description ?? '';
+}
+function setRuleSourceMode() {
+    ruleForm.source_key = '';
+    ruleForm.source_code = '';
+    ruleForm.source_description = '';
+    if (!sourceIsDefault.value) {
+        ruleForm.mass_assign = false;
+        ruleForm.bulk_confirmation = '';
+        massChallenges.mapping = '';
+        challengeErrors.mapping = '';
+    }
 }
 function setTargetType() {
     ruleForm.target_id = null;
@@ -166,9 +181,14 @@ function editRule(rule) {
     ruleOpen.value = true;
     paymentOpen.value = false;
 }
-function deleteRule(rule) {
-    if (window.confirm(`¿Eliminar la regla de ${rule.supplier_name}?`)) {
+async function deleteRule(rule) {
+    if (await confirmDialog(`¿Eliminar la regla de ${rule.supplier_name}?`)) {
         router.delete(`/bandeja-dian/reglas/${rule.id}`, { preserveScroll: true });
+    }
+}
+async function deletePayment(payment) {
+    if (await confirmDialog(`¿Eliminar la forma de pago de ${payment.supplier_name}?`)) {
+        router.delete(`/bandeja-dian/reglas/formas-pago/${payment.id}`, { preserveScroll: true });
     }
 }
 function editPayment(payment) {
@@ -230,13 +250,13 @@ function clearPayment() {
     <section v-if="canManage && f.supplier_nit" class="s-card mt-4 space-y-2 p-4 md:mx-[22px]">
             <section class="rounded border border-line">
                 <button type="button" class="flex w-full items-center justify-between p-3 text-left font-semibold text-ink" @click="ruleOpen = !ruleOpen; paymentOpen = false; syncSupplierForms()">
-                    <span>{{ editingId ? 'Editar regla de mapeo' : 'Crear regla de mapeo' }}</span><span>{{ ruleOpen ? '−' : '+' }}</span>
+                    <span>Crear/Editar Regla de mapeo de productos</span><span>{{ ruleOpen ? '−' : '+' }}</span>
                 </button>
                 <form v-if="ruleOpen" class="flex flex-col gap-3 border-t border-line p-3" @submit.prevent="saveRule">
                     <p class="text-[12px] text-muted">Tercero seleccionado: {{ supplierLabel }}.</p>
                     <div class="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(190px,0.9fr)_minmax(170px,0.8fr)_minmax(250px,1.5fr)_auto_auto] lg:items-end">
                         <label class="flex min-w-0 flex-col text-[12px] text-ink">Regla
-                            <span class="flex min-h-9 items-center gap-2"><input v-model="sourceIsDefault" type="checkbox" @change="ruleForm.source_key = ''; ruleForm.source_code = ''; ruleForm.source_description = ''" /> Regla predeterminada del tercero</span>
+                            <span class="flex min-h-9 items-center gap-2"><input v-model="sourceIsDefault" type="checkbox" @change="setRuleSourceMode" /> Regla predeterminada del tercero</span>
                             <DocSearch v-if="!sourceIsDefault" :key="f.supplier_nit" :url="sourceUrl" v-model="ruleForm.source_key" v-model:label="ruleForm.source_description" placeholder="Buscar ítem pendiente o ya mapeado" @pick="setSource" />
                         </label>
                         <label class="flex min-w-0 flex-col text-[12px] text-ink">Tipo de destino
@@ -258,7 +278,7 @@ function clearPayment() {
                     </div>
                     <div class="border-t border-line pt-3">
                         <label class="flex items-start gap-2 text-[13px] text-ink">
-                            <input :checked="ruleForm.mass_assign" type="checkbox" @change="toggleMassAssignment('mapping', $event)" />
+                            <input :checked="ruleForm.mass_assign" type="checkbox" :disabled="!sourceIsDefault" @change="toggleMassAssignment('mapping', $event)" />
                             Asignar esta regla a todos los terceros que tengan documentos pendientes y aún no tengan esta regla
                         </label>
                         <p v-if="ruleForm.mass_assign && massChallenges.mapping" class="mt-2 rounded border border-yellow-300 bg-yellow-100 p-3 text-[13px] text-yellow-950">
@@ -322,13 +342,13 @@ function clearPayment() {
                 <input v-model="mappingFilter.item" class="s-input" placeholder="Código, descripción o destino" />
             </label>
             <label class="flex flex-col text-[12px] text-ink">Origen
-                <select v-model="mappingFilter.origen" class="s-input">
+                <select v-model="mappingFilter.origen" class="s-input" @change="filter('mapping')">
                     <option value="">Todos</option>
                     <option v-for="(label, key) in origins" :key="key" :value="key">{{ label }}</option>
                 </select>
             </label>
             <label class="flex flex-col text-[12px] text-ink">Estado
-                <select v-model="mappingFilter.estado" class="s-input">
+                <select v-model="mappingFilter.estado" class="s-input" @change="filter('mapping')">
                     <option value="">Todos</option><option value="activa">Activas</option>
                     <option value="inactiva">Inactivas</option><option value="pendiente">Pendientes</option>
                 </select>
@@ -369,7 +389,7 @@ function clearPayment() {
                 <input v-model="paymentFilter.payment_q" class="s-input" placeholder="Nombre de la forma de pago" />
             </label>
             <label class="flex flex-col text-[12px] text-ink">Estado
-                <select v-model="paymentFilter.payment_estado" class="s-input">
+                <select v-model="paymentFilter.payment_estado" class="s-input" @change="filter('payments')">
                     <option value="">Todos</option><option value="activa">Activas</option><option value="inactiva">Inactivas</option><option value="pendiente">Pendientes</option>
                 </select>
             </label>
@@ -385,7 +405,10 @@ function clearPayment() {
                         <td>{{ payment.payment_method || 'Pendiente' }}</td>
                         <td><span class="s-badge" :class="payment.row_status === 'activa' ? 's-badge-ok' : 's-badge-warn'">{{ payment.row_status === 'activa' ? 'Activa' : payment.row_status === 'inactiva' ? 'Inactiva' : 'Pendiente' }}</span></td>
                         <td>
-                            <button v-if="canManage" type="button" class="font-semibold text-primary hover:underline" @click="editPayment(payment)">{{ payment.row_type === 'pendiente' ? 'Configurar' : 'Editar' }}</button>
+                            <template v-if="canManage">
+                                <button type="button" class="mr-3 font-semibold text-primary hover:underline" @click="editPayment(payment)">{{ payment.row_type === 'pendiente' ? 'Configurar' : 'Editar' }}</button>
+                                <button v-if="payment.row_type !== 'pendiente'" type="button" class="font-semibold text-danger hover:underline" @click="deletePayment(payment)">Eliminar forma de pago</button>
+                            </template>
                         </td>
                     </tr>
                     <tr v-if="!payments.data.length"><td colspan="5" class="py-6 text-center text-muted">No hay formas de pago con estos filtros.</td></tr>

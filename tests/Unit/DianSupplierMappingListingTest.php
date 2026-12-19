@@ -8,6 +8,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
 class DianSupplierMappingListingTest extends TestCase
@@ -40,7 +41,9 @@ class DianSupplierMappingListingTest extends TestCase
             $table->string('status');
             $table->string('supplier_nit')->nullable();
             $table->string('supplier_name')->nullable();
+            $table->boolean('mass_excluded')->default(false);
             $table->timestamp('mass_ready_at')->nullable();
+            $table->timestamps();
         });
         foreach (['products', 'accounts', 'fixed_assets'] as $name) {
             Schema::create($name, function (Blueprint $table) use ($name) {
@@ -149,6 +152,20 @@ class DianSupplierMappingListingTest extends TestCase
         $this->assertSame(['100'], $pending->pluck('supplier_nit')->all());
     }
 
+    public function test_pending_mapping_and_payment_rows_ignore_excluded_documents(): void
+    {
+        DB::table('dian_inbox_documents')->where('supplier_nit', '100')->update(['mass_excluded' => true]);
+        $mappingRows = $this->invokeQuery(new DianSupplierMappingController, 'mappingRowsQuery', [
+            'supplier_nit' => '', 'item' => '', 'origen' => '', 'estado' => '',
+        ])->get();
+        $paymentRows = $this->invokeQuery(new DianSupplierMappingController, 'paymentRowsQuery', [
+            'supplier_nit' => '', 'payment_q' => '', 'payment_estado' => '',
+        ])->get();
+
+        $this->assertFalse($mappingRows->contains(fn ($row) => $row->supplier_nit === '100' && $row->row_type === 'pendiente'));
+        $this->assertFalse($paymentRows->contains(fn ($row) => $row->supplier_nit === '100' && $row->row_type === 'pendiente'));
+    }
+
     public function test_mapping_and_payment_lists_use_independent_page_sizes(): void
     {
         $request = Request::create('/bandeja-dian/reglas', 'GET', [
@@ -201,6 +218,26 @@ class DianSupplierMappingListingTest extends TestCase
         $this->assertDatabaseHas('dian_supplier_payment_rules', [
             'supplier_nit' => '100', 'payment_method_id' => 3,
         ]);
+    }
+
+    public function test_deleting_a_payment_rule_removes_it_and_invalidates_supplier_readiness(): void
+    {
+        DB::table('dian_inbox_documents')->where('supplier_nit', '200')->update(['mass_ready_at' => now()]);
+
+        (new DianSupplierMappingController)->deletePayment(1);
+
+        $this->assertDatabaseMissing('dian_supplier_payment_rules', ['id' => 1]);
+        $this->assertDatabaseHas('dian_supplier_payment_rules', ['id' => 2, 'supplier_nit' => '300']);
+        $this->assertNull(DB::table('dian_inbox_documents')->where('supplier_nit', '200')->value('mass_ready_at'));
+    }
+
+    public function test_mass_assignment_is_rejected_for_item_specific_mapping_rules(): void
+    {
+        $this->expectException(ValidationException::class);
+        (new DianSupplierMappingController)->saveRule($this->authenticatedRequest([
+            'supplier_nit' => '100', 'supplier_name' => 'Alpha', 'source_key' => 'item-1',
+            'target_type' => 'Cuenta contable', 'target_id' => 1, 'mass_assign' => true,
+        ]));
     }
 
     private function authenticatedRequest(array $data): Request

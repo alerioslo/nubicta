@@ -517,6 +517,7 @@ Route::middleware('auth')->group(function () {
     Route::put('/bandeja-dian/reglas/{id}', [DianSupplierMappingController::class, 'saveRule'])->whereNumber('id')->middleware('can:compras.crear');
     Route::delete('/bandeja-dian/reglas/{id}', [DianSupplierMappingController::class, 'deleteRule'])->whereNumber('id')->middleware('can:compras.crear');
     Route::post('/bandeja-dian/reglas/forma-pago', [DianSupplierMappingController::class, 'savePayment'])->middleware('can:compras.crear');
+    Route::delete('/bandeja-dian/reglas/formas-pago/{id}', [DianSupplierMappingController::class, 'deletePayment'])->whereNumber('id')->middleware('can:compras.crear');
     Route::get('/compras/soporte-legalizar', [ModuleViewController::class, 'supportsPage'])->middleware('can:compras.ver');
     Route::get('/compras/soporte-legalizar/excel', [ModuleViewController::class, 'supportsExcel'])->middleware('can:compras.ver');
     Route::post('/compras/soporte-legalizar', function (Request $request) {
