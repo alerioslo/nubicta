@@ -11,9 +11,11 @@ const props = defineProps({
     statuses: { type: Object, required: true },
     syncs: { type: Array, default: () => [] },
     lastSync: { type: Object, default: null },
+    massRuns: { type: Array, default: () => [] },
+    canManage: { type: Boolean, default: false },
 });
 
-const f = reactive({ q: '', estado: '', desde: '', hasta: '', ...props.filters });
+const f = reactive({ q: '', estado: 'Pendiente', desde: '', hasta: '', ...props.filters });
 const list = computed(() => props.docs.data);
 const money = (v) => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const moreFilters = ref(!!(f.desde || f.hasta));
@@ -24,11 +26,22 @@ const listUpload = useForm({ file: null });
 let poller = null;
 
 function reload() {
-    router.get('/bandeja-dian', Object.fromEntries(Object.entries(f).filter(([, v]) => v)), { preserveState: true, replace: true });
+    const params = Object.fromEntries(Object.entries(f).filter(([key, value]) => key === 'estado' || value !== ''));
+    router.get('/bandeja-dian', params, { preserveState: true, replace: true });
 }
 function sync() {
     busy.value = true;
     router.post('/bandeja-dian/sincronizar', {}, { preserveScroll: true, onFinish: () => (busy.value = false) });
+}
+function massAction(path) {
+    busy.value = true;
+    router.post(path, { ...f }, { preserveScroll: true, onFinish: () => (busy.value = false) });
+}
+function setExcluded(doc) {
+    router.post(`/bandeja-dian/${doc.id}/exclusion-masiva`, {
+        excluded: !doc.massExcluded,
+        reason: doc.massExcluded ? '' : 'Exclusión manual desde la bandeja DIAN',
+    }, { preserveScroll: true });
 }
 function uploadList() {
     if (!listUpload.file) return;
@@ -49,8 +62,9 @@ function closeListDialog() {
 
 onMounted(() => {
     poller = window.setInterval(() => {
-        if (['En cola', 'Procesando'].includes(props.lastSync?.status)) {
-            router.reload({ only: ['syncs', 'lastSync'], preserveScroll: true });
+        if (['En cola', 'Procesando'].includes(props.lastSync?.status)
+            || props.massRuns.some((run) => ['En cola', 'Procesando'].includes(run.status))) {
+            router.reload({ only: ['docs', 'syncs', 'lastSync', 'massRuns'], preserveScroll: true });
         }
     }, 5000);
 });
@@ -61,12 +75,15 @@ onUnmounted(() => window.clearInterval(poller));
     <Head title="Bandeja DIAN" />
     <div class="flex items-center justify-between border-b border-line bg-white px-[22px] py-[14px]">
         <h1 class="text-[24px] font-semibold text-ink">Causación automática DIAN</h1>
+        <div class="flex items-center gap-3">
+        <Link href="/bandeja-dian/reglas" class="s-btn s-btn-outline">Administrar reglas</Link>
         <span v-if="lastSync" class="flex items-center gap-2 rounded-full border border-line px-4 py-[6px] text-[13px] shadow-sm">
             <Icon :icon="lastSync.status === 'Exitosa' ? 'circle-check' : 'circle-exclamation'" :class="lastSync.status === 'Exitosa' ? 'text-[#2e7d32]' : ['En cola', 'Procesando'].includes(lastSync.status) ? 'text-primary' : 'text-[#c62828]'" />
             <b>{{ lastSync.status === 'Exitosa' ? 'Sincronización exitosa' : lastSync.status === 'Parcial' ? 'Importación parcial' : ['En cola', 'Procesando'].includes(lastSync.status) ? 'Importación en proceso' : 'Sincronización fallida' }}</b>
             <span class="text-line">|</span>
             <button type="button" class="text-primary" @click="history = true">Ver detalles</button>
         </span>
+        </div>
     </div>
 
     <section class="s-card mt-[18px] md:mx-[22px]">
@@ -79,7 +96,7 @@ onUnmounted(() => window.clearInterval(poller));
             </label>
             <label class="flex flex-col text-[13px] text-ink"><span>Estado *</span>
                 <select v-model="f.estado" class="s-input w-[220px]" @change="reload">
-                    <option value="">Todos</option>
+                    <option value="Todos">Todos</option>
                     <option v-for="(label, key) in statuses" :key="key" :value="key">{{ label }}</option>
                 </select>
             </label>
@@ -88,7 +105,9 @@ onUnmounted(() => window.clearInterval(poller));
                 <label class="flex flex-col text-[12px] text-ink-soft">Fecha desde<input v-model="f.desde" type="date" class="s-input w-[160px]" @change="reload" /></label>
                 <label class="flex flex-col text-[12px] text-ink-soft">Fecha hasta<input v-model="f.hasta" type="date" class="s-input w-[160px]" @change="reload" /></label>
             </template>
-            <button type="button" class="s-btn s-btn-outline ml-auto" @click="listDialog = true">Subir Listado</button>
+            <button v-if="canManage && f.estado === 'Pendiente'" type="button" class="s-btn s-btn-outline ml-auto" :disabled="busy" @click="massAction('/bandeja-dian/preprocesar-masiva')">Preprocesar causación masiva</button>
+            <button v-else-if="canManage" class="s-btn s-btn-primary ml-auto" type="button" :disabled="busy || f.estado !== 'Listo'" @click="massAction('/bandeja-dian/causar-masiva')">Iniciar Causación Masiva</button>
+            <button type="button" class="s-btn s-btn-outline" @click="listDialog = true">Subir Listado</button>
             <button type="button" class="s-btn s-btn-primary" :disabled="busy" @click="sync">{{ busy ? 'Sincronizando…' : 'Sincronizar' }}</button>
         </form>
 
@@ -101,12 +120,16 @@ onUnmounted(() => window.clearInterval(poller));
                         <td><span class="font-semibold">{{ d.number }}</span><br /><span class="text-[11px] text-muted">{{ d.kind }}</span></td>
                         <td>{{ d.supplier }}<br /><span class="text-[11px] text-muted">{{ d.nit }}</span></td>
                         <td class="text-right">{{ money(d.total) }}</td>
-                        <td><span class="s-badge" :class="d.causada ? 's-badge-ok' : 's-badge-warn'">{{ d.status }}</span></td>
+                        <td>
+                            <span class="s-badge" :class="d.causada ? 's-badge-ok' : d.massReady ? 's-badge-ok' : 's-badge-warn'">{{ d.status }}</span>
+                            <span v-if="d.massExcluded && !d.causada" class="s-badge ml-1 s-badge-warn" :title="d.massExclusionReason || ''">Excluido de masiva</span>
+                        </td>
                         <td class="whitespace-nowrap">
                             <Link v-if="d.purchase" :href="d.purchase.url" class="mr-3 font-semibold text-primary hover:underline">{{ d.purchase.name }}</Link>
-                            <Link v-else-if="d.canCause && d.causeUrl" :href="d.causeUrl" class="mr-3 font-semibold text-primary hover:underline">Causar</Link>
+                            <Link v-else-if="canManage && d.canCause && d.causeUrl" :href="d.causeUrl" class="mr-3 font-semibold text-primary hover:underline">Causar</Link>
                             <span v-else-if="d.waitingForBase" class="mr-3 text-[12px] text-muted">Esperando documento base</span>
                             <span v-else class="mr-3 text-[12px] text-muted">No aplicable</span>
+                            <button v-if="canManage && !d.causada" type="button" class="mr-3 text-[12px] font-semibold text-primary hover:underline" @click="setExcluded(d)">{{ d.massExcluded ? 'Incluir en masiva' : 'Excluir de masiva' }}</button>
                             <a :href="`/bandeja-dian/${d.id}/xml`" class="font-semibold text-primary hover:underline">XML</a>
                         </td>
                     </tr>
@@ -115,6 +138,22 @@ onUnmounted(() => window.clearInterval(poller));
         </div>
         <EmptyState v-if="!list.length" title="No se encontraron resultados para tu búsqueda." text="Modifica tus criterios de búsqueda o filtrado e inténtalo de nuevo." />
         <Pager v-if="list.length" :paginator="docs" />
+    </section>
+
+    <section v-if="massRuns.length" class="s-card mt-4 md:mx-[22px]">
+        <h2 class="border-b border-line px-4 py-3 text-[15px] font-semibold text-ink">Procesos de causación masiva</h2>
+        <div class="s-table-wrap">
+            <table class="s-table w-full">
+                <thead><tr><th>Proceso</th><th>Estado</th><th>Progreso</th><th>Listos</th><th>Causados</th><th>Excluidos</th><th>Errores</th></tr></thead>
+                <tbody>
+                    <tr v-for="run in massRuns" :key="run.id">
+                        <td>{{ run.kind === 'preprocesamiento' ? 'Preprocesamiento' : 'Causación masiva' }} #{{ run.id }}</td>
+                        <td>{{ run.status }}</td><td>{{ run.processed }} / {{ run.total }}</td>
+                        <td>{{ run.ready }}</td><td>{{ run.caused }}</td><td>{{ run.excluded }}</td><td>{{ run.errors }}</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
     </section>
 
     <div v-if="history" class="fixed inset-0 z-50 bg-black/40" @click.self="history = false">

@@ -4,10 +4,12 @@ namespace App\Services\Purchases;
 
 use App\Models\Contact;
 use App\Models\DianInboxDocument;
+use App\Models\DianSupplierMappingRule;
 use App\Models\Product;
 use App\Models\PurchaseDocument;
 use App\Models\PurchaseDocumentItem;
 use App\Services\Ai\AiClient;
+use App\Support\SupplierIdentifier;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -63,6 +65,22 @@ class InvoiceProductMatcher
             $found += $this->ask($ai, $batch, (string) $data['supplier']['name']);
         }
         $doc->update(['product_matches' => ['at' => now()->toDateTimeString(), 'model' => $ai->model(), 'lines' => $found]]);
+        $supplierNit = SupplierIdentifier::normalize((string) $data['supplier']['nit']);
+        foreach ($found as $index => $match) {
+            $line = $data['lines'][$index] ?? null;
+            if (! $line || ! $supplierNit) {
+                continue;
+            }
+            $sourceKey = DianSupplierMappingRule::sourceKey($line['code'] ?? null, (string) ($line['description'] ?? ''));
+            DianSupplierMappingRule::query()->firstOrCreate(
+                ['company_id' => $doc->company_id, 'supplier_nit' => $supplierNit, 'source_key' => $sourceKey],
+                [
+                    'supplier_name' => $data['supplier']['name'], 'source_code' => ($line['code'] ?? '') ?: null,
+                    'source_description' => $line['description'] ?? '', 'target_type' => 'Producto', 'product_id' => $match['product_id'],
+                    'active' => false, 'origin' => 'ia', 'confidence' => $match['confidence'], 'ai_model' => $ai->model(),
+                ]
+            );
+        }
 
         return ['matched' => count($found), 'pending' => count($data['lines']) - count($local) - count($found)];
     }
@@ -85,7 +103,10 @@ class InvoiceProductMatcher
             }
         }
 
-        $contacts = Contact::query()->where('identification', preg_replace('/\D/', '', $supplierNit))->pluck('id');
+        $contacts = Contact::query()->whereIn('identification', array_unique([
+            $supplierNit,
+            SupplierIdentifier::normalize($supplierNit),
+        ]))->pluck('id');
         $missing = collect($lines)->except(array_keys($out))->filter(fn ($l) => $l['description'] !== '');
         if ($contacts->isNotEmpty() && $missing->isNotEmpty()) {
             $history = PurchaseDocumentItem::query()

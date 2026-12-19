@@ -10084,7 +10084,7 @@
 "due_type": null,
 "fiscal_difference": false,
 "active": true,
-"transactional": true
+"transactional": false
 },
 {
 "code": "5255",

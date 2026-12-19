@@ -2,8 +2,8 @@
 
 namespace Tests\Unit;
 
-use App\Models\DianInboxDocument;
 use App\Models\AuditLog;
+use App\Models\DianInboxDocument;
 use App\Models\DocumentType;
 use App\Services\Accounting\AccountResolver;
 use App\Services\Documents\Numbering;
@@ -260,14 +260,17 @@ class PurchaseInboxTaxTest extends TestCase
     public function test_register_persists_and_posts_the_rounding_line(): void
     {
         DB::table('taxes')->insert(['id' => 6, 'company_id' => 1, 'type' => 'IVA', 'percentage' => 19, 'fixed_value' => false, 'active' => true, 'name' => 'IVA 19%', 'purchases_account_id' => 5]);
-        $numbering = new class extends Numbering {
+        $numbering = new class extends Numbering
+        {
             private int $number = 0;
 
             public function assertOpen(string $date): void {}
+
             public function type(mixed $value, string $expected, array $fallbacks = []): DocumentType
             {
                 return (new DocumentType)->forceFill(['id' => 1, 'electronic_type' => 'NoElectronic']);
             }
+
             public function take(DocumentType $type, ?string $table = null): array
             {
                 $number = ++$this->number;
@@ -354,15 +357,39 @@ class PurchaseInboxTaxTest extends TestCase
         $this->assertSame([], $this->initial($data)['import_tax_warnings']);
     }
 
+    public function test_invoice_level_charge_is_added_as_an_untaxed_account_line(): void
+    {
+        $data = [
+            'supplier' => ['nit' => '123'], 'number' => 'FC1', 'date' => '2026-12-18', 'due_date' => '',
+            'payment_means' => '1', 'kind' => 'Factura electrónica', 'cufe' => 'test',
+            'totals' => ['rounding' => 0.0, 'subtotal' => 100.0, 'discount' => 0.0, 'charges' => 15.0, 'total' => 115.0],
+            'charges' => [['reason' => 'Ser Voluntario', 'amount' => 15.0]],
+            'lines' => [[
+                'description' => 'Producto', 'quantity' => 1, 'price' => 100.0, 'subtotal' => 100.0,
+                'tax' => 0.0, 'has_discount' => false, 'tax_scheme' => null, 'tax_percent' => 0.0,
+            ]],
+        ];
+
+        $initial = $this->initial($data);
+        $charge = $initial['items'][1];
+
+        $this->assertSame('Cuenta contable', $charge['type']);
+        $this->assertSame('Ser Voluntario', $charge['description']);
+        $this->assertSame(15.0, $charge['price']);
+        $this->assertSame([], array_values(array_filter($initial['import_tax_warnings'], fn ($warning) => str_contains($warning, 'no coincide'))));
+    }
+
     private function initial(array $data): array
     {
-        $matcher = new class extends InvoiceProductMatcher {
+        $matcher = new class extends InvoiceProductMatcher
+        {
             public function suggestions(DianInboxDocument $doc, array $data): array
             {
                 return [];
             }
         };
-        $inbox = new class(new SupplierInvoiceParser, $matcher, $data) extends PurchaseInbox {
+        $inbox = new class(new SupplierInvoiceParser, $matcher, $data) extends PurchaseInbox
+        {
             public function __construct(SupplierInvoiceParser $parser, InvoiceProductMatcher $matcher, private array $data)
             {
                 parent::__construct($parser, $matcher);
@@ -373,6 +400,7 @@ class PurchaseInboxTaxTest extends TestCase
                 return $this->data;
             }
         };
+
         return $inbox->initial(new DianInboxDocument(['document_class' => 'FC']));
     }
 }

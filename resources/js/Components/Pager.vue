@@ -3,16 +3,29 @@ import { computed } from 'vue';
 import { router } from '@inertiajs/vue3';
 
 /* Paginador: "Items por pagina", "1 a 20 de N", flechas. Recibe un paginador de Laravel. */
-const props = defineProps({ paginator: { type: Object, required: true } });
+const props = defineProps({
+    paginator: { type: Object, required: true },
+    pageParam: { type: String, default: 'page' },
+    perPageParam: { type: String, default: 'per_page' },
+    preserveViewport: { type: Boolean, default: false },
+});
 
 const p = computed(() => props.paginator);
 
 function go(page, perPage = p.value.per_page) {
     if (page < 1 || page > p.value.last_page) return;
     const url = new URL(window.location.href);
-    url.searchParams.set('page', page);
-    url.searchParams.set('per_page', perPage);
-    router.get(url.pathname + url.search, {}, { preserveState: true, preserveScroll: true });
+    const scrollPosition = props.preserveViewport ? { x: window.scrollX, y: window.scrollY } : null;
+    url.searchParams.set(props.pageParam, page);
+    url.searchParams.set(props.perPageParam, perPage);
+    router.get(url.pathname + url.search, {}, {
+        preserveState: true,
+        preserveScroll: true,
+        onSuccess: () => {
+            if (!scrollPosition) return;
+            requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(scrollPosition.x, scrollPosition.y)));
+        },
+    });
 }
 </script>
 
