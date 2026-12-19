@@ -84,6 +84,7 @@ textarea.s-input { height: auto; padding: 8px 10px; }
 }
 .s-table th + th { box-shadow: inset 1px 0 0 #c9ced3; }
 .s-table td { padding: 10px 14px; border-bottom: 1px solid #edf0f2; }
+.s-table.dian-rule-list tbody tr { height: 60px; }
 .s-table tbody tr:hover { background: #f8fbff; }
 
 /* Tablas con scroll lateral; .sticky-actions fija la ultima columna (Acciones) y .sticky-first la primera. */

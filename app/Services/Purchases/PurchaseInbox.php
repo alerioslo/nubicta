@@ -8,12 +8,14 @@ use App\Models\Contact;
 use App\Models\ContactPerson;
 use App\Models\DianInboxDocument;
 use App\Models\DianInboxSync;
+use App\Models\DianSupplierMappingRule;
 use App\Models\DocumentType;
 use App\Models\PurchaseDocument;
 use App\Models\Tax;
 use App\Services\Mail\CompanyMailer;
 use App\Services\Mail\ImapMailbox;
 use App\Support\CurrentCompany;
+use App\Support\SupplierIdentifier;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -110,6 +112,7 @@ class PurchaseInbox
             : null;
 
         if ($existing = DianInboxDocument::query()->where('cufe', $data['cufe'])->first()) {
+            $this->cacheLineItems($existing, $data['lines']);
             $referenceAdded = blank($existing->related_cufe) && filled($data['related_cufe']);
             $updates = [];
             if ($existing->document_class !== $data['document_class'] || $referenceAdded) {
@@ -134,12 +137,44 @@ class PurchaseInbox
         $path = 'dian/recibidos/'.CurrentCompany::id().'/'.Str::uuid().'.xml';
         Storage::disk('local')->put($path, $xml);
 
-        return DianInboxDocument::create([
+        $document = DianInboxDocument::create([
             'cufe' => $data['cufe'], 'kind' => $data['kind'], 'document_class' => $data['document_class'], 'related_cufe' => $data['related_cufe'] ?: null,
             'number' => $data['number'], 'issue_date' => $data['date'] ?: null,
             'supplier_nit' => $data['supplier']['nit'], 'supplier_name' => $data['supplier']['name'], 'total' => $data['totals']['total'],
             'status' => $purchase ? 'Causada' : 'Pendiente', 'purchase_document_id' => $purchase, 'xml_path' => $path, 'source' => $source, 'received_from' => $from,
         ]);
+        $this->cacheLineItems($document, $data['lines']);
+
+        return $document;
+    }
+
+    /** Caches supplier invoice lines for rule selection without reparsing every XML on each search. */
+    public function cacheLineItems(DianInboxDocument $document, array $lines): void
+    {
+        if (DB::table('dian_inbox_line_items')->where('dian_inbox_document_id', $document->id)->exists()) {
+            return;
+        }
+
+        $now = now();
+        $rows = [];
+        foreach ($lines as $index => $line) {
+            $description = trim((string) ($line['description'] ?? ''));
+            $code = trim((string) ($line['code'] ?? ''));
+            if ($description === '' && $code === '') {
+                continue;
+            }
+            $rows[] = [
+                'company_id' => $document->company_id, 'dian_inbox_document_id' => $document->id, 'line_index' => (int) $index,
+                'source_key' => DianSupplierMappingRule::sourceKey($code, $description), 'source_code' => $code ?: null,
+                'description' => $description ?: $code, 'quantity' => (float) ($line['quantity'] ?? 0),
+                'price' => (float) ($line['price'] ?? 0), 'subtotal' => (float) ($line['subtotal'] ?? 0),
+                'tax' => (float) ($line['tax'] ?? 0), 'tax_scheme' => $line['tax_scheme'] ?? null,
+                'tax_percent' => (float) ($line['tax_percent'] ?? 0), 'created_at' => $now, 'updated_at' => $now,
+            ];
+        }
+        if ($rows) {
+            DB::table('dian_inbox_line_items')->insertOrIgnore($rows);
+        }
     }
 
     /** Documento soporte electrónico ya emitido en esta empresa con el mismo CUDS. */
@@ -156,7 +191,10 @@ class PurchaseInbox
     /** Factura de compra ya registrada (p. ej. importada de Siigo) con el mismo proveedor y numero. */
     public function existingPurchase(string $supplierNit, string $number): ?int
     {
-        $contacts = Contact::query()->where('identification', preg_replace('/\D/', '', $supplierNit))->pluck('id');
+        $contacts = Contact::query()->whereIn('identification', array_unique([
+            $supplierNit,
+            SupplierIdentifier::normalize($supplierNit),
+        ]))->pluck('id');
         if ($contacts->isEmpty() || $number === '') {
             return null;
         }
@@ -238,6 +276,18 @@ class PurchaseInbox
             }
         }
         $items = $expanded;
+        foreach ($data['charges'] ?? [] as $charge) {
+            $amount = round((float) ($charge['amount'] ?? 0), 2);
+            if ($amount == 0.0) {
+                continue;
+            }
+            $items[] = [
+                'type' => 'Cuenta contable', 'item_id' => null, 'label' => '',
+                'description' => filled($charge['reason'] ?? null) ? $charge['reason'] : 'Cargo de factura',
+                'quantity' => 1, 'price' => $amount, 'discount' => 0,
+                'tax_id' => null, 'withholding_id' => null,
+            ];
+        }
         $this->checkTotal($data, $items, $taxes, $taxWarnings);
         if ($data['totals']['rounding'] != 0.0) {
             $items[] = [
@@ -275,7 +325,7 @@ class PurchaseInbox
         ];
     }
 
-    /** Avisa si lo que se va a causar no suma lo mismo que la factura (base + impuestos + redondeo; cargos como la propina no se importan). */
+    /** Avisa si la base, impuestos, cargos y redondeo no suman lo mismo que el total de la factura. */
     private function checkTotal(array $data, array $items, $taxes, array &$warnings): void
     {
         $total = $data['totals']['total'] ?? null;
