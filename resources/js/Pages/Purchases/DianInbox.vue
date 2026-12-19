@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import Pager from '../../Components/Pager.vue';
 import EmptyState from '../../Components/EmptyState.vue';
+import { alertDialog, confirmDialog } from '../../composables/dialog';
 
 /* Bandeja DIAN > Causacion automatica DIAN. */
 const props = defineProps({
@@ -37,11 +38,19 @@ function massAction(path) {
     busy.value = true;
     router.post(path, { ...f }, { preserveScroll: true, onFinish: () => (busy.value = false) });
 }
-function setExcluded(doc) {
+async function setExcluded(doc) {
+    const action = doc.massExcluded ? 'incluir en' : 'excluir de';
+    const confirmed = await confirmDialog(`¿Deseas ${action} causación masiva todos los documentos pendientes del proveedor ${doc.supplier || doc.nit || ''}, incluso fuera de los filtros actuales?`);
+    if (!confirmed) return;
     router.post(`/bandeja-dian/${doc.id}/exclusion-masiva`, {
         excluded: !doc.massExcluded,
         reason: doc.massExcluded ? '' : 'Exclusión manual desde la bandeja DIAN',
-    }, { preserveScroll: true });
+    }, {
+        preserveScroll: true,
+        onError: (errors) => {
+            if (errors.excluded) alertDialog(errors.excluded);
+        },
+    });
 }
 function uploadList() {
     if (!listUpload.file) return;
@@ -105,7 +114,7 @@ onUnmounted(() => window.clearInterval(poller));
                 <label class="flex flex-col text-[12px] text-ink-soft">Fecha desde<input v-model="f.desde" type="date" class="s-input w-[160px]" @change="reload" /></label>
                 <label class="flex flex-col text-[12px] text-ink-soft">Fecha hasta<input v-model="f.hasta" type="date" class="s-input w-[160px]" @change="reload" /></label>
             </template>
-            <button v-if="canManage && f.estado === 'Pendiente'" type="button" class="s-btn s-btn-outline ml-auto" :disabled="busy" @click="massAction('/bandeja-dian/preprocesar-masiva')">Preprocesar causación masiva</button>
+            <button v-if="canManage && ['Pendiente', 'Manual'].includes(f.estado)" type="button" class="s-btn s-btn-outline ml-auto" :disabled="busy" @click="massAction('/bandeja-dian/preprocesar-masiva')">Preprocesar causación masiva</button>
             <button v-else-if="canManage" class="s-btn s-btn-primary ml-auto" type="button" :disabled="busy || f.estado !== 'Listo'" @click="massAction('/bandeja-dian/causar-masiva')">Iniciar Causación Masiva</button>
             <button type="button" class="s-btn s-btn-outline" @click="listDialog = true">Subir Listado</button>
             <button type="button" class="s-btn s-btn-primary" :disabled="busy" @click="sync">{{ busy ? 'Sincronizando…' : 'Sincronizar' }}</button>

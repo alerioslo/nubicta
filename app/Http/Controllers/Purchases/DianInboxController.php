@@ -15,6 +15,7 @@ use App\Services\Documents\DocumentLocator;
 use App\Services\Purchases\DianKeyListParser;
 use App\Services\Purchases\PurchaseInbox;
 use App\Support\CurrentCompany;
+use App\Support\SupplierIdentifier;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -31,7 +32,9 @@ use Throwable;
 class DianInboxController extends Controller
 {
     public const STATUSES = [
-        'Pendiente' => 'Pendientes por causar', 'Listo' => 'Listos para causación masiva',
+        'Pendiente' => 'Pendientes por causar', 'Manual' => 'Pendientes causación manual',
+        'Listo' => 'Listos para causación masiva',
+        'Excluido' => 'Excluidos de masiva',
         'Causada' => 'Causada', 'CausadaMasiva' => 'Causada/Masiva',
     ];
 
@@ -88,8 +91,8 @@ class DianInboxController extends Controller
     public function preprocessMass(Request $request): RedirectResponse
     {
         $filters = $this->validatedFilters($request);
-        abort_unless(($filters['estado'] ?? 'Pendiente') === 'Pendiente', 422, 'Selecciona Pendientes por causar antes de preprocesar.');
-        $documents = $this->filteredDocuments([...$filters, 'estado' => 'Pendiente'])->get(['id', 'mass_excluded']);
+        abort_unless(in_array($filters['estado'] ?? 'Pendiente', ['Pendiente', 'Manual'], true), 422, 'Selecciona Pendientes por causar o Pendientes causación manual antes de preprocesar.');
+        $documents = $this->filteredDocuments([...$filters, 'estado' => 'Manual'])->get(['id', 'mass_excluded']);
 
         return $this->dispatchMassRun('preprocesamiento', $filters, $documents);
     }
@@ -112,16 +115,35 @@ class DianInboxController extends Controller
         $excluded = (bool) $data['excluded'];
         DB::transaction(function () use ($id, $excluded, $data) {
             $document = DianInboxDocument::query()->where('status', 'Pendiente')->lockForUpdate()->findOrFail($id);
-            $document->update([
-                'mass_excluded' => $excluded,
-                'mass_exclusion_reason' => $excluded ? ($data['reason'] ?? null) : null,
-                'mass_excluded_by' => $excluded ? Auth::id() : null,
-                'mass_excluded_at' => $excluded ? now() : null,
-                'mass_ready_at' => null,
-            ]);
+            $supplierNit = SupplierIdentifier::normalize($document->supplier_nit);
+            if ($supplierNit === '') {
+                throw ValidationException::withMessages([
+                    'excluded' => 'No es posible identificar al proveedor del documento para actualizar sus documentos.',
+                ]);
+            }
+
+            $documentIds = DianInboxDocument::query()
+                ->where('company_id', $document->company_id)->where('status', 'Pendiente')
+                ->where('mass_excluded', ! $excluded)->whereNotNull('supplier_nit')
+                ->get(['id', 'supplier_nit'])
+                ->filter(fn (DianInboxDocument $candidate) => SupplierIdentifier::normalize($candidate->supplier_nit) === $supplierNit)
+                ->pluck('id');
+            foreach ($documentIds->chunk(500) as $ids) {
+                DianInboxDocument::query()->where('company_id', $document->company_id)
+                    ->where('status', 'Pendiente')->where('mass_excluded', ! $excluded)
+                    ->whereKey($ids->all())->update([
+                        'mass_excluded' => $excluded,
+                        'mass_exclusion_reason' => $excluded ? ($data['reason'] ?? null) : null,
+                        'mass_excluded_by' => $excluded ? Auth::id() : null,
+                        'mass_excluded_at' => $excluded ? now() : null,
+                        'mass_ready_at' => null,
+                    ]);
+            }
         });
 
-        return back()->with('success', $excluded ? 'El documento quedó excluido de la causación masiva.' : 'Se quitó la exclusión. Vuelve a preprocesar para habilitar la causación masiva.');
+        return back()->with('success', $excluded
+            ? 'Se excluyeron de la causación masiva los documentos pendientes del proveedor.'
+            : 'Se incluyeron los documentos pendientes del proveedor. Vuelve a preprocesarlos para habilitar la causación masiva.');
     }
 
     private function dispatchMassRun(string $kind, array $filters, $documents): RedirectResponse
@@ -171,7 +193,7 @@ class DianInboxController extends Controller
     {
         return $request->validate([
             'q' => ['nullable', 'string', 'max:255'],
-            'estado' => ['nullable', 'string', 'in:Pendiente,Listo,Causada,CausadaMasiva'],
+            'estado' => ['nullable', 'string', 'in:Pendiente,Manual,Listo,Excluido,Causada,CausadaMasiva'],
             'desde' => ['nullable', 'date'],
             'hasta' => ['nullable', 'date', 'after_or_equal:desde'],
         ]);
@@ -187,8 +209,10 @@ class DianInboxController extends Controller
                 ->orWhere('cufe', 'like', "%$term%")->orWhere('number', 'like', "%$term%")))
             ->when($filters['desde'] ?? null, fn ($q, $date) => $q->whereDate('issue_date', '>=', $date))
             ->when($filters['hasta'] ?? null, fn ($q, $date) => $q->whereDate('issue_date', '<=', $date))
-            ->when($status === 'Pendiente', fn ($q) => $q->where('status', 'Pendiente')->whereNull('mass_ready_at'))
+            ->when($status === 'Pendiente', fn ($q) => $q->where('status', 'Pendiente'))
+            ->when($status === 'Manual', fn ($q) => $q->where('status', 'Pendiente')->whereNull('mass_ready_at'))
             ->when($status === 'Listo', fn ($q) => $q->where('status', 'Pendiente')->whereNotNull('mass_ready_at')->where('mass_excluded', false))
+            ->when($status === 'Excluido', fn ($q) => $q->where('status', 'Pendiente')->where('mass_excluded', true))
             ->when($status === 'Causada', fn ($q) => $q->where('status', 'Causada')->where(fn ($w) => $w->whereNull('causation_mode')->orWhere('causation_mode', 'manual')))
             ->when($status === 'CausadaMasiva', fn ($q) => $q->where('status', 'Causada')->where('causation_mode', 'masiva'));
     }
