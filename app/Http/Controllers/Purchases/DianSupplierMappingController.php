@@ -94,7 +94,7 @@ class DianSupplierMappingController extends Controller
 
         if ($status !== 'inactiva' && $status !== 'activa' && $filters['origen'] === '' && $term === '') {
             $pending = DB::table('dian_inbox_documents as d')
-                ->where('d.company_id', $companyId)->where('d.status', 'Pendiente')->whereNotNull('d.supplier_nit')
+                ->where('d.company_id', $companyId)->where('d.status', 'Pendiente')->where('d.mass_excluded', false)->whereNotNull('d.supplier_nit')
                 ->when($filters['supplier_nit'] !== '', fn ($q) => $q->where('d.supplier_nit', $filters['supplier_nit']))
                 ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('dian_supplier_mapping_rules as existing')
                     ->whereColumn('existing.supplier_nit', 'd.supplier_nit')->where('existing.company_id', $companyId)
@@ -174,7 +174,7 @@ class DianSupplierMappingController extends Controller
 
         if ($status !== 'activa' && $status !== 'inactiva' && $term === '') {
             $pending = DB::table('dian_inbox_documents as d')
-                ->where('d.company_id', $companyId)->where('d.status', 'Pendiente')->whereNotNull('d.supplier_nit')
+                ->where('d.company_id', $companyId)->where('d.status', 'Pendiente')->where('d.mass_excluded', false)->whereNotNull('d.supplier_nit')
                 ->when($filters['supplier_nit'] !== '', fn ($q) => $q->where('d.supplier_nit', $filters['supplier_nit']))
                 ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('dian_supplier_payment_rules as existing')
                     ->whereColumn('existing.supplier_nit', 'd.supplier_nit')->where('existing.company_id', $companyId))
@@ -201,7 +201,7 @@ class DianSupplierMappingController extends Controller
     private function pendingSupplierCandidates(): Collection
     {
         $rows = DB::table('dian_inbox_documents')
-            ->where('company_id', CurrentCompany::id())->where('status', 'Pendiente')->whereNotNull('supplier_nit')
+            ->where('company_id', CurrentCompany::id())->where('status', 'Pendiente')->where('mass_excluded', false)->whereNotNull('supplier_nit')
             ->selectRaw('supplier_nit, MAX(supplier_name) as supplier_name')->groupBy('supplier_nit')->get();
 
         return $this->normalizeCandidateRows($rows);
@@ -211,7 +211,7 @@ class DianSupplierMappingController extends Controller
     {
         $rows = DB::table('dian_inbox_documents as d')
             ->when($sourceKey !== 'default', fn ($query) => $query->join('dian_inbox_line_items as l', 'l.dian_inbox_document_id', '=', 'd.id'))
-            ->where('d.company_id', CurrentCompany::id())->where('d.status', 'Pendiente')->whereNotNull('d.supplier_nit')
+            ->where('d.company_id', CurrentCompany::id())->where('d.status', 'Pendiente')->where('d.mass_excluded', false)->whereNotNull('d.supplier_nit')
             ->when($sourceKey !== 'default', fn ($query) => $query->where('l.company_id', CurrentCompany::id())->where('l.source_key', $sourceKey))
             ->selectRaw('d.supplier_nit, MAX(d.supplier_name) as supplier_name')->groupBy('d.supplier_nit')->get();
 
@@ -304,7 +304,7 @@ class DianSupplierMappingController extends Controller
         abort_unless($supplierNit && $this->supplierAvailable($supplierNit), 404);
 
         $documentNits = $this->pendingSupplierCandidates()->firstWhere('supplier_nit', $supplierNit)['document_nits'] ?? [];
-        $docs = DianInboxDocument::query()->where('status', 'Pendiente')->whereIn('supplier_nit', $documentNits)->get();
+        $docs = DianInboxDocument::query()->where('status', 'Pendiente')->where('mass_excluded', false)->whereIn('supplier_nit', $documentNits)->get();
         $inbox = app(PurchaseInbox::class);
         foreach ($docs as $doc) {
             if (! DB::table('dian_inbox_line_items')->where('dian_inbox_document_id', $doc->id)->exists()) {
@@ -314,7 +314,8 @@ class DianSupplierMappingController extends Controller
 
         $term = trim((string) $request->input('q'));
         $items = DB::table('dian_inbox_line_items as l')->join('dian_inbox_documents as d', 'd.id', '=', 'l.dian_inbox_document_id')
-            ->where('l.company_id', CurrentCompany::id())->whereIn('d.supplier_nit', $documentNits)->where('d.status', 'Pendiente')
+            ->where('l.company_id', CurrentCompany::id())->whereIn('d.supplier_nit', $documentNits)
+            ->where('d.status', 'Pendiente')->where('d.mass_excluded', false)
             ->select('l.source_key', 'l.source_code', 'l.description')->distinct()->get();
         $existing = DianSupplierMappingRule::query()->where('supplier_nit', $supplierNit)->where('source_key', '!=', 'default')
             ->get(['source_key', 'source_code', 'source_description']);
@@ -467,6 +468,12 @@ class DianSupplierMappingController extends Controller
             throw ValidationException::withMessages(['supplier_nit' => 'El tercero no tiene documentos pendientes ni reglas en esta empresa.']);
         }
         $sourceKey = $data['source_key'] ?: 'default';
+        $massAssign = (bool) ($data['mass_assign'] ?? false);
+        if ($massAssign && $sourceKey !== 'default') {
+            throw ValidationException::withMessages([
+                'mass_assign' => 'La asignación masiva solo está disponible para la regla predeterminada del tercero.',
+            ]);
+        }
         if ($sourceKey !== 'default' && ! $this->sourceAvailable($data['supplier_nit'], $sourceKey)) {
             throw ValidationException::withMessages(['source_key' => 'El ítem no pertenece a los documentos pendientes ni a reglas de este proveedor.']);
         }
@@ -482,7 +489,6 @@ class DianSupplierMappingController extends Controller
 
         $existing = DianSupplierMappingRule::query()
             ->where('supplier_nit', $data['supplier_nit'])->where('source_key', $sourceKey)->first() ?? $rule;
-        $massAssign = (bool) ($data['mass_assign'] ?? false);
         if ($massAssign) {
             $this->verifyMassAssignmentChallenge($request, 'mapping', $data['bulk_confirmation'] ?? null);
             if ($sourceKey !== 'default') {
@@ -555,6 +561,16 @@ class DianSupplierMappingController extends Controller
         $this->invalidateReady($supplierNit);
 
         return back()->with('success', 'Se eliminó la regla de mapeo.');
+    }
+
+    public function deletePayment(int $id): RedirectResponse
+    {
+        $rule = DianSupplierPaymentRule::query()->findOrFail($id);
+        $supplierNit = $rule->supplier_nit;
+        $rule->delete();
+        $this->invalidateReady($supplierNit);
+
+        return back()->with('success', 'Se eliminó la forma de pago del proveedor.');
     }
 
     private function supplierAvailable(string $nit): bool

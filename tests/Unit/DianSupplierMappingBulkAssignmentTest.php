@@ -26,6 +26,7 @@ class DianSupplierMappingBulkAssignmentTest extends TestCase
             $table->string('status');
             $table->string('supplier_nit')->nullable();
             $table->string('supplier_name')->nullable();
+            $table->boolean('mass_excluded')->default(false);
             $table->timestamp('mass_ready_at')->nullable();
             $table->timestamps();
         });
@@ -57,6 +58,7 @@ class DianSupplierMappingBulkAssignmentTest extends TestCase
             ['id' => 5, 'company_id' => 2, 'status' => 'Pendiente', 'supplier_nit' => '6004', 'supplier_name' => 'Otra empresa'],
             ['id' => 6, 'company_id' => 1, 'status' => 'Pendiente', 'supplier_nit' => 'EXT-AB93', 'supplier_name' => 'Extranjero'],
         ]);
+        DB::table('dian_inbox_documents')->where('id', 2)->update(['mass_excluded' => true]);
         DB::table('dian_inbox_line_items')->insert([
             ['company_id' => 1, 'dian_inbox_document_id' => 1, 'source_key' => 'item-a'],
             ['company_id' => 1, 'dian_inbox_document_id' => 2, 'source_key' => 'item-a'],
@@ -70,7 +72,7 @@ class DianSupplierMappingBulkAssignmentTest extends TestCase
         $candidates = $this->invokePrivate($controller, 'pendingMappingCandidates', ['item-a']);
 
         $this->assertCount(2, $candidates);
-        $this->assertSame(['90-01', '9001'], $candidates->firstWhere('supplier_nit', '9001')['document_nits']);
+        $this->assertSame(['90-01'], $candidates->firstWhere('supplier_nit', '9001')['document_nits']);
         $this->assertSame(['EXT-AB93'], $candidates->firstWhere('supplier_nit', 'EXTAB93')['document_nits']);
         $this->assertTrue($this->invokePrivate($controller, 'supplierAvailable', ['EXTAB93']));
     }
