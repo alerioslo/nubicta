@@ -6,9 +6,9 @@ use App\Models\Account;
 use App\Models\Company;
 use App\Models\Contact;
 use App\Models\ContactPerson;
-use App\Models\DocumentType;
 use App\Models\DianInboxDocument;
 use App\Models\DianInboxSync;
+use App\Models\DocumentType;
 use App\Models\PurchaseDocument;
 use App\Models\Tax;
 use App\Services\Mail\CompanyMailer;
@@ -107,14 +107,29 @@ class PurchaseInbox
         if (in_array($data['document_class'], ['NC', 'ND', 'NA'], true) && blank($data['related_cufe'])) {
             throw new RuntimeException("La nota {$data['number']} no incluye el CUFE/CUDE del documento que modifica.");
         }
+        $purchase = in_array($data['document_class'], ['FC', 'DS'], true)
+            ? ($this->existingPurchaseByElectronicKey((string) $data['cufe'])
+                ?? $this->existingPurchase((string) $data['supplier']['nit'], (string) $data['number']))
+            : null;
+
         if ($existing = DianInboxDocument::query()->where('cufe', $data['cufe'])->first()) {
             $legacyNote = in_array($data['document_class'], ['NC', 'ND', 'NA'], true) && blank($existing->related_cufe);
+            $updates = [];
             if ($existing->document_class !== $data['document_class'] || blank($existing->related_cufe) && filled($data['related_cufe'])) {
-                $existing->update([
+                $updates = [
                     'kind' => $data['kind'], 'document_class' => $data['document_class'],
                     'related_cufe' => $data['related_cufe'] ?: null,
-                    ...($legacyNote ? ['status' => 'Pendiente', 'purchase_document_id' => null] : []),
-                ]);
+                ];
+            }
+            if ($purchase) {
+                $updates['status'] = 'Causada';
+                $updates['purchase_document_id'] = $purchase;
+            } elseif ($legacyNote) {
+                $updates['status'] = 'Pendiente';
+                $updates['purchase_document_id'] = null;
+            }
+            if ($updates) {
+                $existing->update($updates);
             }
 
             return $source === 'archivo' ? $existing : null;
@@ -122,16 +137,23 @@ class PurchaseInbox
         $path = 'dian/recibidos/'.CurrentCompany::id().'/'.Str::uuid().'.xml';
         Storage::disk('local')->put($path, $xml);
 
-        $purchase = in_array($data['document_class'], ['FC', 'DS'], true)
-            ? $this->existingPurchase((string) $data['supplier']['nit'], (string) $data['number'])
-            : null;
-
         return DianInboxDocument::create([
             'cufe' => $data['cufe'], 'kind' => $data['kind'], 'document_class' => $data['document_class'], 'related_cufe' => $data['related_cufe'] ?: null,
             'number' => $data['number'], 'issue_date' => $data['date'] ?: null,
             'supplier_nit' => $data['supplier']['nit'], 'supplier_name' => $data['supplier']['name'], 'total' => $data['totals']['total'],
             'status' => $purchase ? 'Causada' : 'Pendiente', 'purchase_document_id' => $purchase, 'xml_path' => $path, 'source' => $source, 'received_from' => $from,
         ]);
+    }
+
+    /** Documento soporte electrónico ya emitido en esta empresa con el mismo CUDS. */
+    private function existingPurchaseByElectronicKey(string $key): ?int
+    {
+        if ($key === '') {
+            return null;
+        }
+
+        return PurchaseDocument::query()->where('type', 'DS')->where('status', '!=', 'annulled')
+            ->where('cuds', $key)->value('id');
     }
 
     /** Factura de compra ya registrada (p. ej. importada de Siigo) con el mismo proveedor y numero. */
