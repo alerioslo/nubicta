@@ -126,7 +126,7 @@ class DianMassCausationService
         if (in_array($document->document_class, ['NC', 'ND', 'NA'], true)) {
             $form['related'] = 'compras';
         } else {
-            $paymentRule = DianSupplierPaymentRule::query()->where('supplier_nit', $supplierNit)->lockForUpdate()->first();
+            $paymentRule = DianSupplierPaymentRule::query()->where('supplier_nit', $supplierNit)->where('active', true)->lockForUpdate()->first();
             $method = $paymentRule?->payment_method_id
                 ? PaymentMethod::query()->where('active', true)->lockForUpdate()->find($paymentRule->payment_method_id)
                 : null;

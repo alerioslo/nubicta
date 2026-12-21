@@ -44,11 +44,12 @@ const form = useForm({
     prices: Object.fromEntries(props.priceLists.map((l) => [l.id, p.prices?.[l.id] != null ? Number(p.prices[l.id]) : ''])),
     active: p.active ?? true,
     tax_ids: [],
+    dian_sales_line_id: p.dian_sales_line_id ?? null,
     components: p.components?.length ? p.components : [{ product_id: null, product_id_label: '', quantity: 1 }],
 });
 const isCombo = computed(() => form.type === 'Combo');
 const back = computed(() => (isCombo.value ? '/productos/combos' : '/productos'));
-const chargeTax = ref(charge?.id ?? (props.product ? null : defaultIva?.id ?? null));
+const chargeTax = ref(charge?.id ?? (props.product || p.dian_import ? null : defaultIva?.id ?? null));
 const withholdingTax = ref(withholding?.id ?? null);
 const tab = ref('impuestos');
 const codeHint = ref('');

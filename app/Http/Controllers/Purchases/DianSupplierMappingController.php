@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Purchases;
 
 use App\Http\Controllers\Controller;
+use App\Http\Controllers\Sales\DianCustomerRuleController;
+use App\Http\Controllers\Sales\DianProductMappingController;
 use App\Models\Account;
 use App\Models\DianInboxDocument;
 use App\Models\DianSupplierMappingRule;
@@ -10,14 +12,17 @@ use App\Models\DianSupplierPaymentRule;
 use App\Models\FixedAsset;
 use App\Models\PaymentMethod;
 use App\Models\Product;
+use App\Services\Dian\DianRuleTransferService;
 use App\Services\Purchases\PurchaseInbox;
 use App\Support\CurrentCompany;
 use App\Support\SupplierIdentifier;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -27,6 +32,21 @@ class DianSupplierMappingController extends Controller
 {
     public function index(Request $request): Response
     {
+        $canViewPurchases = $request->user()->can('compras.ver');
+        $canViewSales = $request->user()->can('ventas.ver');
+        abort_unless($canViewPurchases || $canViewSales, 403);
+        $salesReady = Schema::hasTable('dian_sales_inbox_line_items') && Schema::hasTable('dian_sales_product_mappings');
+        $customerRulesReady = $salesReady && Schema::hasTable('dian_sales_customer_rules') && Schema::hasTable('dian_sales_customer_payments');
+        $transferReady = Schema::hasTable('dian_sales_product_mappings')
+            && Schema::hasTable('dian_sales_customer_rules')
+            && Schema::hasTable('dian_sales_customer_payments')
+            && Schema::hasColumn('dian_supplier_mapping_rules', 'import_metadata');
+        if ($transferReady) {
+            app(DianRuleTransferService::class)->reconcilePending(CurrentCompany::id());
+        }
+        $direction = $request->input('direccion', $canViewPurchases ? 'compras' : 'ventas');
+        abort_unless(in_array($direction, ['compras', 'ventas'], true), 404);
+        abort_unless($direction === 'compras' ? $canViewPurchases : $canViewSales, 403);
         $filters = ['supplier_nit' => SupplierIdentifier::normalize($request->input('supplier_nit'))];
         $mappingFilters = [
             'item' => $request->input('item', ''),
@@ -37,12 +57,27 @@ class DianSupplierMappingController extends Controller
             'payment_q' => $request->input('payment_q', ''),
             'payment_estado' => $request->input('payment_estado', ''),
         ];
-        $rules = $this->mappingRowsQuery([...$filters, ...$mappingFilters])
-            ->paginate($this->pageSize($request, 'rules_per_page'), ['*'], 'rules_page')->withQueryString();
+        $rules = $canViewPurchases && $direction === 'compras'
+            ? $this->mappingRowsQuery([...$filters, ...$mappingFilters])
+                ->paginate($this->pageSize($request, 'rules_per_page'), ['*'], 'rules_page')->withQueryString()
+            : new LengthAwarePaginator([], 0, 20);
         $rules->getCollection()->transform(fn ($rule) => $this->presentMappingRow($rule));
-        $payments = $this->paymentRowsQuery([...$filters, ...$paymentFilters])
-            ->paginate($this->pageSize($request, 'payments_per_page'), ['*'], 'payments_page')->withQueryString();
-        $supplierName = $filters['supplier_nit'] !== '' ? $this->supplierName($filters['supplier_nit']) : null;
+        $payments = $canViewPurchases && $direction === 'compras'
+            ? $this->paymentRowsQuery([...$filters, ...$paymentFilters])
+                ->paginate($this->pageSize($request, 'payments_per_page'), ['*'], 'payments_page')->withQueryString()
+            : new LengthAwarePaginator([], 0, 20);
+        $payments->getCollection()->transform(fn ($payment) => $this->presentPaymentRow($payment));
+        $supplierName = $canViewPurchases && $direction === 'compras' && $filters['supplier_nit'] !== '' ? $this->supplierName($filters['supplier_nit']) : null;
+        $salesRows = $direction === 'ventas' && $customerRulesReady ? app(DianCustomerRuleController::class)->rows($request) : null;
+        $customerInput = $request->input('customer');
+        $customerFilter = is_string($customerInput) ? SupplierIdentifier::normalize($customerInput) : '';
+        $customerName = $direction === 'ventas' && $customerRulesReady && $customerFilter !== ''
+            ? DB::table('dian_sales_inbox_documents')
+                ->where('company_id', CurrentCompany::id())
+                ->where('customer_identification', $customerFilter)
+                ->orderByDesc('id')
+                ->value('customer_name')
+            : null;
 
         return Inertia::render('Purchases/DianRules', [
             'rules' => $rules, 'payments' => $payments,
@@ -52,7 +87,26 @@ class DianSupplierMappingController extends Controller
                 'label' => trim($filters['supplier_nit'].' - '.$supplierName),
             ] : null,
             'origins' => ['usuario' => 'Usuario', 'ia' => 'IA'],
-            'canManage' => $request->user()->can('compras.crear'),
+            'canTransferRules' => $transferReady && $canViewPurchases && $canViewSales
+                && $request->user()->can('compras.crear') && $request->user()->can('ventas.crear'),
+            'canManage' => $canViewPurchases && $request->user()->can('compras.crear'),
+            'canViewPurchases' => $canViewPurchases, 'canViewSales' => $canViewSales,
+            'canManageSales' => $canViewSales && $request->user()->can('ventas.crear'),
+            'canCreateProduct' => $canViewSales && $request->user()->can('ventas.crear') && $request->user()->can('inventario.crear'),
+            'salesProducts' => $canViewSales && $salesReady ? app(DianProductMappingController::class)->rows($request) : null,
+            'salesUnavailable' => $canViewSales && ! $salesReady,
+            'customerRulesUnavailable' => $direction === 'ventas' && ! $customerRulesReady,
+            'salesRules' => $salesRows['rules'] ?? null, 'salesPayments' => $salesRows['payments'] ?? null,
+            'direction' => $direction, 'customerFilter' => $customerFilter, 'customerName' => $customerName,
+            'productFilters' => [
+                'product_q' => $request->input('product_q', ''),
+                'product_estado' => $request->input('product_estado', ''),
+            ],
+            'initialList' => match ($request->input('lista')) {
+                'pagos' => 'payments',
+                'reglas' => 'mapping',
+                default => $direction === 'ventas' ? 'products' : 'mapping',
+            },
         ]);
     }
 
@@ -72,9 +126,14 @@ class DianSupplierMappingController extends Controller
             ->where('r.company_id', $companyId)
             ->when($filters['supplier_nit'] !== '', fn ($q) => $q->where('r.supplier_nit', $filters['supplier_nit']))
             ->when($filters['origen'] !== '', fn ($q) => $q->where('r.origin', $filters['origen']))
-            ->when($status === 'activa', fn ($q) => $q->where('r.active', true))
-            ->when($status === 'inactiva', fn ($q) => $q->where('r.active', false))
-            ->when($status === 'pendiente', fn ($q) => $q->whereRaw('1 = 0'))
+            ->when($status === 'activa', fn ($q) => $q->where('r.active', true)->where('r.source_missing', false)->where('r.target_missing', false))
+            ->when($status === 'inactiva', fn ($q) => $q->where('r.active', false)->where('r.source_missing', false)->where('r.target_missing', false))
+            ->when($status === 'pendiente', fn ($q) => $q->where(fn ($w) => $w->where('r.source_missing', true)->orWhere('r.target_missing', true)))
+            ->when($status === 'origen_inexistente', fn ($q) => $q->where('r.source_missing', true))
+            ->when($status === 'destino_inexistente', fn ($q) => $q->where(fn ($w) => $w->where('r.target_missing', true)
+                ->orWhere(fn ($missing) => $missing->where('r.target_type', 'Producto')->whereNull('r.product_id'))
+                ->orWhere(fn ($missing) => $missing->where('r.target_type', 'Cuenta contable')->whereNull('r.account_id'))
+                ->orWhere(fn ($missing) => $missing->where('r.target_type', 'Activo fijo')->whereNull('r.fixed_asset_id'))))
             ->when($term !== '', fn ($q) => $q->where(function ($where) use ($term) {
                 $like = '%'.$term.'%';
                 $where->where('r.source_code', 'like', $like)
@@ -90,9 +149,10 @@ class DianSupplierMappingController extends Controller
                         ->where(fn ($search) => $search->where('fa.code', 'like', $like)->orWhere('fa.name', 'like', $like)));
             }))
             ->selectRaw("r.id, r.supplier_nit, r.supplier_name, r.source_key, r.source_code, r.source_description,
-                r.target_type, r.product_id, r.account_id, r.fixed_asset_id, r.active, r.origin, 'regla' as row_type");
+                r.target_type, r.product_id, r.account_id, r.fixed_asset_id, r.active, r.origin,
+                r.source_missing, r.target_missing, r.validation_message, r.import_metadata, 'regla' as row_type");
 
-        if ($status !== 'inactiva' && $status !== 'activa' && $filters['origen'] === '' && $term === '') {
+        if (in_array($status, ['', 'pendiente'], true) && $filters['origen'] === '' && $term === '') {
             $pending = DB::table('dian_inbox_documents as d')
                 ->where('d.company_id', $companyId)->where('d.status', 'Pendiente')->where('d.mass_excluded', false)->whereNotNull('d.supplier_nit')
                 ->when($filters['supplier_nit'] !== '', fn ($q) => $q->where('d.supplier_nit', $filters['supplier_nit']))
@@ -101,12 +161,11 @@ class DianSupplierMappingController extends Controller
                     ->where('existing.source_key', 'default'))
                 ->selectRaw("0 as id, d.supplier_nit, MAX(d.supplier_name) as supplier_name, 'default' as source_key,
                     NULL as source_code, NULL as source_description, NULL as target_type, NULL as product_id,
-                    NULL as account_id, NULL as fixed_asset_id, 0 as active, NULL as origin, 'pendiente' as row_type")
+                    NULL as account_id, NULL as fixed_asset_id, 0 as active, NULL as origin,
+                    0 as source_missing, 0 as target_missing, NULL as validation_message, NULL as import_metadata, 'pendiente' as row_type")
                 ->groupBy('d.supplier_nit');
 
-            if ($status === 'pendiente' || $status === '') {
-                $rules = $rules->unionAll($pending);
-            }
+            $rules = $rules->unionAll($pending);
         }
 
         return DB::query()->fromSub($rules, 'mapping_rows')
@@ -124,7 +183,8 @@ class DianSupplierMappingController extends Controller
                 'supplier_nit' => $row->supplier_nit, 'supplier_name' => $row->supplier_name,
                 'source_key' => 'default', 'source_code' => null, 'source_description' => null,
                 'scope_label' => 'Regla predeterminada del tercero', 'target_type' => null, 'target_label' => 'Pendiente',
-                'origin' => null, 'active' => false,
+                'origin' => null, 'active' => false, 'source_missing' => false, 'target_missing' => false,
+                'validation_message' => null,
             ];
         }
 
@@ -135,6 +195,9 @@ class DianSupplierMappingController extends Controller
             default => null,
         };
 
+        $metadata = is_array($row->import_metadata ?? null) ? $row->import_metadata : (json_decode((string) ($row->import_metadata ?? ''), true) ?: []);
+        $targetLabel = $target ? trim(($target->code ?? '').' '.$target->name) : ($metadata['target']['name'] ?? 'Destino no disponible');
+
         return [
             'id' => $row->id, 'pending' => false, 'supplier_nit' => $row->supplier_nit, 'supplier_name' => $row->supplier_name,
             'source_key' => $row->source_key, 'source_code' => $row->source_code, 'source_description' => $row->source_description,
@@ -142,9 +205,11 @@ class DianSupplierMappingController extends Controller
                 ? 'Regla predeterminada del tercero'
                 : trim(($row->source_code ? $row->source_code.' · ' : '').($row->source_description ?? 'Ítem específico')),
             'target_type' => $row->target_type,
-            'target_label' => $target ? trim(($target->code ?? '').' '.$target->name) : 'Destino no disponible',
+            'target_label' => $targetLabel,
             'origin' => $row->origin, 'active' => (bool) $row->active,
             'product_id' => $row->product_id, 'account_id' => $row->account_id, 'fixed_asset_id' => $row->fixed_asset_id,
+            'source_missing' => (bool) $row->source_missing, 'target_missing' => (bool) $row->target_missing,
+            'validation_message' => $row->validation_message ?: (! $target ? 'El destino no está disponible en esta empresa.' : null),
         ];
     }
 
@@ -160,26 +225,35 @@ class DianSupplierMappingController extends Controller
             ->where('r.company_id', $companyId)
             ->when($filters['supplier_nit'] !== '', fn ($q) => $q->where('r.supplier_nit', $filters['supplier_nit']))
             ->when($term !== '', fn ($q) => $q->where('pm.name', 'like', '%'.$term.'%'))
-            ->when($status === 'activa', fn ($q) => $q->where('pm.active', true)->where('pm.document_types', 'like', '%"FC"%'))
-            ->when($status === 'inactiva', fn ($q) => $q->where('pm.active', false))
+            ->when($status === 'activa', fn ($q) => $q->where('r.active', true)->where('r.source_missing', false)
+                ->where('r.target_missing', false)->where('pm.active', true)->where('pm.document_types', 'like', '%"FC"%'))
+            ->when($status === 'inactiva', fn ($q) => $q->where(fn ($w) => $w->where('r.active', false)->orWhere('pm.active', false))
+                ->where('r.source_missing', false)->where('r.target_missing', false))
             ->when($status === 'pendiente', fn ($q) => $q->where(fn ($w) => $w
-                ->whereNull('pm.id')->orWhere(fn ($invalid) => $invalid->where('pm.active', true)
-                ->where(fn ($types) => $types->whereNull('pm.document_types')->orWhere('pm.document_types', 'not like', '%"FC"%')))))
+                ->where('r.source_missing', true)->orWhere('r.target_missing', true)->orWhereNull('pm.id')
+                ->orWhere(fn ($invalid) => $invalid->where('pm.active', true)
+                    ->where(fn ($types) => $types->whereNull('pm.document_types')->orWhere('pm.document_types', 'not like', '%"FC"%')))))
+            ->when($status === 'origen_inexistente', fn ($q) => $q->where('r.source_missing', true))
+            ->when($status === 'destino_inexistente', fn ($q) => $q->where(fn ($w) => $w->where('r.target_missing', true)->orWhereNull('pm.id')))
             ->selectRaw("r.id, r.supplier_nit, r.supplier_name, r.payment_method_id, pm.name as payment_method,
-                CASE WHEN pm.id IS NULL THEN 'pendiente'
+                r.source_missing, r.target_missing, r.validation_message, r.import_metadata,
+                CASE WHEN r.source_missing = 1 OR r.target_missing = 1 THEN 'pendiente'
+                    WHEN r.active = 0 THEN 'inactiva'
+                    WHEN pm.id IS NULL THEN 'pendiente'
                     WHEN pm.active = 0 THEN 'inactiva'
                     WHEN COALESCE(pm.document_types, '') LIKE '%\"FC\"%' THEN 'activa'
                     ELSE 'pendiente' END as row_status,
                 'pago' as row_type");
 
-        if ($status !== 'activa' && $status !== 'inactiva' && $term === '') {
+        if (in_array($status, ['', 'pendiente'], true) && $term === '') {
             $pending = DB::table('dian_inbox_documents as d')
                 ->where('d.company_id', $companyId)->where('d.status', 'Pendiente')->where('d.mass_excluded', false)->whereNotNull('d.supplier_nit')
                 ->when($filters['supplier_nit'] !== '', fn ($q) => $q->where('d.supplier_nit', $filters['supplier_nit']))
                 ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('dian_supplier_payment_rules as existing')
                     ->whereColumn('existing.supplier_nit', 'd.supplier_nit')->where('existing.company_id', $companyId))
                 ->selectRaw("0 as id, d.supplier_nit, MAX(d.supplier_name) as supplier_name, NULL as payment_method_id,
-                    NULL as payment_method, 'pendiente' as row_status, 'pendiente' as row_type")
+                    NULL as payment_method, 0 as source_missing, 0 as target_missing, NULL as validation_message,
+                    NULL as import_metadata, 'pendiente' as row_status, 'pendiente' as row_type")
                 ->groupBy('d.supplier_nit');
 
             if ($status === 'pendiente' || $status === '') {
@@ -188,6 +262,21 @@ class DianSupplierMappingController extends Controller
         }
 
         return DB::query()->fromSub($payments, 'payment_rows')->orderBy('supplier_name');
+    }
+
+    private function presentPaymentRow(object $row): array
+    {
+        $metadata = is_array($row->import_metadata ?? null) ? $row->import_metadata : (json_decode((string) ($row->import_metadata ?? ''), true) ?: []);
+
+        return [
+            'id' => $row->id, 'supplier_nit' => $row->supplier_nit, 'supplier_name' => $row->supplier_name,
+            'payment_method_id' => $row->payment_method_id,
+            'payment_method' => $row->payment_method ?? ($metadata['target']['name'] ?? null),
+            'row_status' => $row->row_status, 'row_type' => $row->row_type,
+            'source_missing' => (bool) ($row->source_missing ?? false),
+            'target_missing' => (bool) ($row->target_missing ?? false),
+            'validation_message' => $row->validation_message ?? null,
+        ];
     }
 
     private function supplierName(string $nit): ?string
@@ -395,7 +484,9 @@ class DianSupplierMappingController extends Controller
                 ['supplier_nit' => $data['supplier_nit']],
                 [
                     'supplier_name' => $supplierName,
-                    'payment_method_id' => $method->id, 'updated_by' => $request->user()->id,
+                    'payment_method_id' => $method->id, 'active' => true, 'source_missing' => false,
+                    'target_missing' => false, 'validation_message' => null, 'import_metadata' => null,
+                    'updated_by' => $request->user()->id,
                 ]
             );
             $affected = [$data['supplier_nit']];
@@ -404,9 +495,11 @@ class DianSupplierMappingController extends Controller
                 $existingRules = DianSupplierPaymentRule::query()->with('paymentMethod')
                     ->whereIn('supplier_nit', $candidates->pluck('supplier_nit')->all())->get()->keyBy('supplier_nit');
                 $pending = $candidates->filter(function ($candidate) use ($existingRules) {
-                    $existingMethod = $existingRules->get($candidate['supplier_nit'])?->paymentMethod;
+                    $existingRule = $existingRules->get($candidate['supplier_nit']);
+                    $existingMethod = $existingRule?->paymentMethod;
 
-                    return ! $existingMethod?->active || ! in_array('FC', (array) $existingMethod?->document_types, true);
+                    return ! $existingRule?->active || $existingRule?->source_missing || $existingRule?->target_missing
+                        || ! $existingMethod?->active || ! in_array('FC', (array) $existingMethod?->document_types, true);
                 })->reject(fn ($candidate) => $candidate['supplier_nit'] === $data['supplier_nit'])->values();
                 $now = now();
                 $missingRules = $pending->reject(fn ($candidate) => $existingRules->has($candidate['supplier_nit']));
@@ -415,6 +508,8 @@ class DianSupplierMappingController extends Controller
                     'supplier_nit' => $candidate['supplier_nit'],
                     'supplier_name' => $candidate['supplier_name'] ?: $supplierName,
                     'payment_method_id' => $method->id,
+                    'active' => true, 'source_missing' => false, 'target_missing' => false,
+                    'validation_message' => null, 'import_metadata' => null,
                     'updated_by' => $request->user()->id,
                     'created_at' => $now, 'updated_at' => $now,
                 ])->all();
@@ -427,9 +522,12 @@ class DianSupplierMappingController extends Controller
                         ->where('document_types', 'like', '%"FC"%')->select('id');
                     DianSupplierPaymentRule::query()->whereIn('supplier_nit', $pendingNits)
                         ->where(fn ($query) => $query->whereNull('payment_method_id')
-                            ->orWhereNotIn('payment_method_id', $validMethodIds))
+                            ->orWhereNotIn('payment_method_id', $validMethodIds)
+                            ->orWhere('active', false)->orWhere('source_missing', true)->orWhere('target_missing', true))
                         ->update([
                             'payment_method_id' => $method->id,
+                            'active' => true, 'source_missing' => false, 'target_missing' => false,
+                            'validation_message' => null, 'import_metadata' => null,
                             'updated_by' => $request->user()->id,
                             'updated_at' => $now,
                         ]);
@@ -502,6 +600,7 @@ class DianSupplierMappingController extends Controller
             'product_id' => $data['target_type'] === 'Producto' ? $targetId : null,
             'account_id' => $data['target_type'] === 'Cuenta contable' ? $targetId : null,
             'fixed_asset_id' => $data['target_type'] === 'Activo fijo' ? $targetId : null,
+            'source_missing' => false, 'target_missing' => false, 'validation_message' => null, 'import_metadata' => null,
             'active' => array_key_exists('active', $data) ? (bool) $data['active'] : ($existing?->active ?? true),
             'origin' => $existing?->origin ?? 'usuario',
             'created_by' => $existing?->created_by ?? $request->user()->id, 'updated_by' => $request->user()->id,
@@ -532,6 +631,7 @@ class DianSupplierMappingController extends Controller
                     'account_id' => $attributes['account_id'],
                     'fixed_asset_id' => $attributes['fixed_asset_id'],
                     'active' => $attributes['active'],
+                    'source_missing' => false, 'target_missing' => false, 'validation_message' => null, 'import_metadata' => null,
                     'origin' => 'usuario',
                     'created_by' => $request->user()->id, 'updated_by' => $request->user()->id,
                     'created_at' => $now, 'updated_at' => $now,

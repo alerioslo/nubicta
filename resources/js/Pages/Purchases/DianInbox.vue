@@ -14,6 +14,12 @@ const props = defineProps({
     lastSync: { type: Object, default: null },
     massRuns: { type: Array, default: () => [] },
     canManage: { type: Boolean, default: false },
+    canUploadList: { type: Boolean, default: null },
+    canViewPurchases: { type: Boolean, default: true },
+    canViewSales: { type: Boolean, default: false },
+    tab: { type: String, default: 'compras' },
+    uploadResults: { type: Array, default: () => [] },
+    salesCausationReady: { type: Boolean, default: false },
 });
 
 const f = reactive({ q: '', estado: 'Pendiente', desde: '', hasta: '', ...props.filters });
@@ -24,10 +30,14 @@ const history = ref(false);
 const busy = ref(false);
 const listDialog = ref(false);
 const listUpload = useForm({ file: null });
+const documentDialog = ref(false);
+const documentUpload = useForm({ file: null });
+const documentResults = ref([]);
+const documentInputKey = ref(0);
 let poller = null;
 
 function reload() {
-    const params = Object.fromEntries(Object.entries(f).filter(([key, value]) => key === 'estado' || value !== ''));
+    const params = { ...Object.fromEntries(Object.entries(f).filter(([key, value]) => key === 'estado' || value !== '')), pestana: props.tab };
     router.get('/bandeja-dian', params, { preserveState: true, replace: true });
 }
 function sync() {
@@ -40,9 +50,11 @@ function massAction(path) {
 }
 async function setExcluded(doc) {
     const action = doc.massExcluded ? 'incluir en' : 'excluir de';
-    const confirmed = await confirmDialog(`¿Deseas ${action} causación masiva todos los documentos pendientes del proveedor ${doc.supplier || doc.nit || ''}, incluso fuera de los filtros actuales?`);
+    const confirmed = await confirmDialog(props.tab === 'ventas'
+        ? `¿Deseas ${action} causación masiva el documento ${doc.number}?`
+        : `¿Deseas ${action} causación masiva todos los documentos pendientes del proveedor ${doc.supplier || doc.nit || ''}, incluso fuera de los filtros actuales?`);
     if (!confirmed) return;
-    router.post(`/bandeja-dian/${doc.id}/exclusion-masiva`, {
+    router.post(props.tab === 'ventas' ? `/bandeja-dian/ventas/${doc.id}/exclusion-masiva` : `/bandeja-dian/${doc.id}/exclusion-masiva`, {
         excluded: !doc.massExcluded,
         reason: doc.massExcluded ? '' : 'Exclusión manual desde la bandeja DIAN',
     }, {
@@ -68,6 +80,27 @@ function closeListDialog() {
     listDialog.value = false;
     listUpload.reset();
 }
+function uploadDocument() {
+    if (!documentUpload.file) return;
+    documentResults.value = [];
+    documentUpload.post('/bandeja-dian/subir-archivo', {
+        forceFormData: true,
+        preserveScroll: true,
+        onSuccess: (page) => {
+            documentResults.value = page.props.uploadResults || [];
+            documentUpload.reset();
+            documentInputKey.value++;
+        },
+    });
+}
+function closeDocumentDialog() {
+    if (documentUpload.processing) return;
+    documentDialog.value = false;
+    documentUpload.reset();
+    documentUpload.clearErrors();
+    documentResults.value = [];
+    documentInputKey.value++;
+}
 
 onMounted(() => {
     poller = window.setInterval(() => {
@@ -85,7 +118,7 @@ onUnmounted(() => window.clearInterval(poller));
     <div class="flex items-center justify-between border-b border-line bg-white px-[22px] py-[14px]">
         <h1 class="text-[24px] font-semibold text-ink">Causación automática DIAN</h1>
         <div class="flex items-center gap-3">
-        <Link href="/bandeja-dian/reglas" class="s-btn s-btn-outline">Administrar reglas</Link>
+        <Link :href="tab === 'ventas' ? '/bandeja-dian/reglas?direccion=ventas&lista=productos' : '/bandeja-dian/reglas?direccion=compras'" class="s-btn s-btn-outline">Administrar reglas</Link>
         <span v-if="lastSync" class="flex items-center gap-2 rounded-full border border-line px-4 py-[6px] text-[13px] shadow-sm">
             <Icon :icon="lastSync.status === 'Exitosa' ? 'circle-check' : 'circle-exclamation'" :class="lastSync.status === 'Exitosa' ? 'text-[#2e7d32]' : ['En cola', 'Procesando'].includes(lastSync.status) ? 'text-primary' : 'text-[#c62828]'" />
             <b>{{ lastSync.status === 'Exitosa' ? 'Sincronización exitosa' : lastSync.status === 'Parcial' ? 'Importación parcial' : ['En cola', 'Procesando'].includes(lastSync.status) ? 'Importación en proceso' : 'Sincronización fallida' }}</b>
@@ -95,12 +128,17 @@ onUnmounted(() => window.clearInterval(poller));
         </div>
     </div>
 
+    <nav v-if="canViewPurchases && canViewSales" class="mt-4 flex gap-4 border-b border-line md:mx-[22px]" aria-label="Bandejas DIAN">
+        <Link href="/bandeja-dian?pestana=compras" class="px-3 pb-2" :class="tab === 'compras' ? 'border-b-2 border-primary font-semibold text-primary' : 'text-ink'">Recibidas / Compras</Link>
+        <Link href="/bandeja-dian?pestana=ventas" class="px-3 pb-2" :class="tab === 'ventas' ? 'border-b-2 border-primary font-semibold text-primary' : 'text-ink'">Emitidas / Ventas</Link>
+    </nav>
     <section class="s-card mt-[18px] md:mx-[22px]">
+        <p v-if="tab === 'ventas'" class="border-b border-line px-4 py-3 text-[13px] text-muted">{{ salesCausationReady ? 'Las ventas importadas se verifican en la DIAN antes de causarlas; no se envían nuevamente.' : 'La causación de ventas requiere ejecutar las migraciones pendientes.' }}</p>
         <form class="flex flex-wrap items-end gap-4 px-[16px] py-[16px]" @submit.prevent="reload">
             <label class="flex w-full flex-col text-[13px] text-ink sm:w-auto">Búsqueda
                 <span class="relative w-full sm:w-[300px]">
                     <Icon icon="magnifying-glass" class="absolute left-3 top-[10px] text-muted" />
-                    <input v-model="f.q" class="s-input pl-9" placeholder="Buscar por proveedor o CUFE" />
+                    <input v-model="f.q" class="s-input pl-9" :placeholder="tab === 'ventas' ? 'Buscar por cliente o CUFE' : 'Buscar por proveedor o CUFE'" />
                 </span>
             </label>
             <label class="flex flex-col text-[13px] text-ink"><span>Estado *</span>
@@ -114,15 +152,16 @@ onUnmounted(() => window.clearInterval(poller));
                 <label class="flex flex-col text-[12px] text-ink-soft">Fecha desde<input v-model="f.desde" type="date" class="s-input w-[160px]" @change="reload" /></label>
                 <label class="flex flex-col text-[12px] text-ink-soft">Fecha hasta<input v-model="f.hasta" type="date" class="s-input w-[160px]" @change="reload" /></label>
             </template>
-            <button v-if="canManage && ['Pendiente', 'Manual'].includes(f.estado)" type="button" class="s-btn s-btn-outline ml-auto" :disabled="busy" @click="massAction('/bandeja-dian/preprocesar-masiva')">Preprocesar causación masiva</button>
-            <button v-else-if="canManage" class="s-btn s-btn-primary ml-auto" type="button" :disabled="busy || f.estado !== 'Listo'" @click="massAction('/bandeja-dian/causar-masiva')">Iniciar Causación Masiva</button>
-            <button type="button" class="s-btn s-btn-outline" @click="listDialog = true">Subir Listado</button>
-            <button type="button" class="s-btn s-btn-primary" :disabled="busy" @click="sync">{{ busy ? 'Sincronizando…' : 'Sincronizar' }}</button>
+            <button v-if="canManage && (tab === 'compras' || salesCausationReady) && ['Pendiente', 'Manual'].includes(f.estado)" type="button" class="s-btn s-btn-outline ml-auto" :disabled="busy" @click="massAction(tab === 'ventas' ? '/bandeja-dian/ventas/preprocesar-masiva' : '/bandeja-dian/preprocesar-masiva')">Preprocesar causación masiva</button>
+            <button v-else-if="canManage && (tab === 'compras' || salesCausationReady)" class="s-btn s-btn-primary ml-auto" type="button" :disabled="busy || f.estado !== 'Listo'" @click="massAction(tab === 'ventas' ? '/bandeja-dian/ventas/causar-masiva' : '/bandeja-dian/causar-masiva')">Iniciar Causación Masiva</button>
+            <button v-if="canUploadList ?? canManage" type="button" class="s-btn s-btn-outline" @click="listDialog = true">Subir Listado</button>
+            <button v-if="canUploadList ?? canManage" type="button" class="s-btn s-btn-outline" @click="documentDialog = true">Subir XML/ZIP</button>
+            <button v-if="tab === 'compras' && canManage" type="button" class="s-btn s-btn-primary" :disabled="busy" @click="sync">{{ busy ? 'Sincronizando…' : 'Sincronizar correo' }}</button>
         </form>
 
         <div class="s-table-wrap">
             <table class="sticky-actions s-table w-full">
-                <thead><tr><th>Fecha de emisión</th><th>Factura proveedor</th><th>Proveedor u otro</th><th class="text-right">Total</th><th>Estado</th><th>Acciones</th></tr></thead>
+                <thead><tr><th>Fecha de emisión</th><th>{{ tab === 'ventas' ? 'Documento emitido' : 'Factura proveedor' }}</th><th>{{ tab === 'ventas' ? 'Cliente' : 'Proveedor u otro' }}</th><th class="text-right">Total</th><th>Estado</th><th>Acciones</th></tr></thead>
                 <tbody>
                     <tr v-for="d in list" :key="d.id">
                         <td class="whitespace-nowrap">{{ d.date }}</td>
@@ -132,14 +171,15 @@ onUnmounted(() => window.clearInterval(poller));
                         <td>
                             <span class="s-badge" :class="d.causada ? 's-badge-ok' : d.massReady ? 's-badge-ok' : 's-badge-warn'">{{ d.status }}</span>
                             <span v-if="d.massExcluded && !d.causada" class="s-badge ml-1 s-badge-warn" :title="d.massExclusionReason || ''">Excluido de masiva</span>
+                            <p v-if="d.massMessage && !d.causada" class="mt-1 max-w-[300px] whitespace-normal text-[11px] text-muted">{{ d.massMessage }}</p>
                         </td>
                         <td class="whitespace-nowrap">
                             <Link v-if="d.purchase" :href="d.purchase.url" class="mr-3 font-semibold text-primary hover:underline">{{ d.purchase.name }}</Link>
                             <Link v-else-if="canManage && d.canCause && d.causeUrl" :href="d.causeUrl" class="mr-3 font-semibold text-primary hover:underline">Causar</Link>
                             <span v-else-if="d.waitingForBase" class="mr-3 text-[12px] text-muted">Esperando documento base</span>
                             <span v-else class="mr-3 text-[12px] text-muted">No aplicable</span>
-                            <button v-if="canManage && !d.causada" type="button" class="mr-3 text-[12px] font-semibold text-primary hover:underline" @click="setExcluded(d)">{{ d.massExcluded ? 'Incluir en masiva' : 'Excluir de masiva' }}</button>
-                            <a :href="`/bandeja-dian/${d.id}/xml`" class="font-semibold text-primary hover:underline">XML</a>
+                            <button v-if="canManage && !d.causada && (tab === 'compras' || salesCausationReady)" type="button" class="mr-3 text-[12px] font-semibold text-primary hover:underline" @click="setExcluded(d)">{{ d.massExcluded ? 'Incluir en masiva' : 'Excluir de masiva' }}</button>
+                            <a :href="tab === 'ventas' ? `/bandeja-dian/ventas/${d.id}/xml` : `/bandeja-dian/${d.id}/xml`" class="font-semibold text-primary hover:underline">XML</a>
                         </td>
                     </tr>
                 </tbody>
@@ -153,7 +193,7 @@ onUnmounted(() => window.clearInterval(poller));
         <h2 class="border-b border-line px-4 py-3 text-[15px] font-semibold text-ink">Procesos de causación masiva</h2>
         <div class="s-table-wrap">
             <table class="s-table w-full">
-                <thead><tr><th>Proceso</th><th>Estado</th><th>Progreso</th><th>Listos</th><th>Causados</th><th>Excluidos</th><th>Errores</th></tr></thead>
+                <thead><tr><th>Proceso</th><th>Estado</th><th>Progreso</th><th>Listos</th><th>Causados</th><th>{{ tab === 'ventas' ? 'Omitidos' : 'Excluidos' }}</th><th>Errores</th></tr></thead>
                 <tbody>
                     <tr v-for="run in massRuns" :key="run.id">
                         <td>{{ run.kind === 'preprocesamiento' ? 'Preprocesamiento' : 'Causación masiva' }} #{{ run.id }}</td>
@@ -190,6 +230,25 @@ onUnmounted(() => window.clearInterval(poller));
         </div>
     </div>
 
+    <div v-if="documentDialog" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4" @click.self="closeDocumentDialog">
+        <section class="s-card w-full max-w-[560px] p-5">
+            <h2 class="text-[18px] font-semibold text-ink">Subir XML o ZIP</h2>
+            <p class="mt-3 text-[14px] text-ink">Cada documento se enviará a la bandeja de compras o ventas correspondiente.</p>
+            <label class="mt-4 flex flex-col gap-2 text-[13px] text-ink">Archivo XML o ZIP
+                <input :key="documentInputKey" type="file" accept=".xml,.zip" class="s-input" @change="documentUpload.file = $event.target.files?.[0] ?? null" />
+            </label>
+            <p v-if="documentUpload.errors.file" class="mt-2 text-[13px] text-[#c62828]">{{ documentUpload.errors.file }}</p>
+            <ul v-if="documentResults.length" class="mt-3 max-h-48 overflow-auto text-[13px]" aria-live="polite">
+                <li v-for="result in documentResults" :key="result.item" :class="result.error ? 'text-[#c62828]' : 'text-ink'">
+                    XML {{ result.item }}: {{ result.message }}
+                </li>
+            </ul>
+            <div class="mt-5 flex justify-end gap-3">
+                <button type="button" class="s-btn s-btn-outline" :disabled="documentUpload.processing" @click="closeDocumentDialog">Cerrar</button>
+                <button type="button" class="s-btn s-btn-primary" :disabled="documentUpload.processing || !documentUpload.file" @click="uploadDocument">{{ documentUpload.processing ? 'Cargando…' : 'Cargar' }}</button>
+            </div>
+        </section>
+    </div>
     <div v-if="listDialog" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4" @click.self="closeListDialog">
         <section class="s-card w-full max-w-[560px] p-5">
             <h2 class="text-[18px] font-semibold text-ink">Subir Listado</h2>

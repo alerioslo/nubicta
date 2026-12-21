@@ -10,6 +10,7 @@ use App\Models\SalesDocument;
 use App\Models\Tax;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 /** Ubica cualquier documento por /documentos/{tipo}/{id} y arma su detalle y los datos para editarlo. */
@@ -143,6 +144,9 @@ class DocumentLocator
         $retentions = $sales
             ? DB::table('sales_document_retentions')->where('sales_document_id', $doc->id)->get()
             : DB::table('purchase_document_retentions')->where('purchase_document_id', $doc->id)->get();
+        $adjustments = $sales && $doc->source === 'dian' && Schema::hasTable('dian_sales_adjustments')
+            ? DB::table('dian_sales_adjustments')->where('sales_document_id', $doc->id)->orderBy('id')->get()
+            : collect();
 
         return [
             'module_name' => $sales ? 'ventas' : 'compras',
@@ -174,6 +178,7 @@ class DocumentLocator
                     : ($sales && in_array($doc->type, ['CT', 'RM'], true) && $doc->seller_id ? DB::table('sellers')->where('id', $doc->seller_id)->value('name') : null),
                 'at' => $doc->created_at?->format('d/m/Y H:i')],
             'retentions' => $retentions->map(fn ($r) => ['name' => $r->name, 'value' => (float) $r->value]),
+            'adjustments' => $adjustments->map(fn ($a) => ['description' => $a->description, 'amount' => (float) $a->amount]),
             'totals' => ['subtotal' => (float) $doc->subtotal, 'discount' => (float) $doc->discount, 'tax' => (float) $doc->tax_total,
                 'withholding' => (float) $doc->withholding_total, 'total' => (float) $doc->total, 'balance' => (float) $doc->balance],
             'dian' => $doc->dian_status ? ['status' => $doc->dian_status, 'simulated' => (bool) DB::table('dian_transmissions')->where('company_id', $doc->company_id)->where($sales ? 'sales_document_id' : 'purchase_document_id', $doc->id)->orderByDesc('id')->value('simulated'), 'cufe' => $sales ? $doc->cufe : ($doc->cuds ?? null), 'message' => $doc->dian_message,

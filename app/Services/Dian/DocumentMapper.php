@@ -4,6 +4,7 @@ namespace App\Services\Dian;
 
 use App\Models\Company;
 use App\Models\Contact;
+use App\Models\DianSalesInboxDocument;
 use App\Models\DianSetting;
 use App\Models\DocumentType;
 use App\Models\PurchaseDocument;
@@ -11,6 +12,7 @@ use App\Models\SalesDocument;
 use App\Models\Tax;
 use App\Support\ColombianNit;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /** Convierte facturas, notas y documentos soporte del ERP al arreglo que consume UblBuilder. */
@@ -203,6 +205,14 @@ class DocumentMapper
         $credit = (float) $doc->balance > 0;
         $settled = $doc instanceof SalesDocument && $doc->payment_form === 'contado';
         $external = $doc instanceof SalesDocument ? $doc->external_invoice : null;
+        $original = $related instanceof SalesDocument && $related->type === 'FV'
+            && filled($related->cufe) && Schema::hasTable('dian_sales_inbox_documents')
+            ? DianSalesInboxDocument::query()->where('sales_document_id', $related->id)
+                ->where('document_class', 'FV')->whereRaw('LOWER(cufe) = ?', [mb_strtolower(trim($related->cufe))])->first()
+            : null;
+        if ($original && (! $original->issue_date || blank($original->number))) {
+            throw ValidationException::withMessages(['related_id' => 'La factura importada no tiene número y fecha originales completos.']);
+        }
 
         return [
             'kind' => $kind,
@@ -234,14 +244,16 @@ class DocumentMapper
                 'tax_inclusive' => round($lineExtension + $taxAmount, 2),
                 'payable' => round($lineExtension + $taxAmount, 2),
             ],
-            'reference' => $related ? [
+            'reference' => $original ? [
+                'number' => $original->number, 'key' => $related->cufe, 'date' => $original->issue_date->toDateString(),
+            ] : ($related ? [
                 'number' => (DocumentType::query()->whereKey($related->document_type_id)->value('prefix') ?? '').$related->number,
                 'key' => $related->cufe ?? $related->cuds ?? '', 'date' => $related->date->toDateString(),
             ] : ($external ? [
                 'number' => (string) ($external['numero'] ?? ''),
                 'key' => (string) ($external['cufe'] ?? ''),
                 'date' => substr((string) ($external['fecha'] ?? ''), 0, 10),
-            ] : null),
+            ] : null)),
             'discrepancy' => in_array($kind, ['NC', 'ND'], true)
                 ? CorrectionConcepts::for($kind, $doc->reason)
                 : ['code' => '2', 'description' => $doc->observations ?: 'Ajuste de valor'],

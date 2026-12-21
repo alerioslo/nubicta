@@ -5589,7 +5589,7 @@
 },
 {
 "code": "42958101",
-"name": "Ajuste al peso",
+"name": "Ajuste al peso - Ingresos",
 "category": "Ingresos",
 "nature_class": "Ingresos",
 "relation": "Sin asignar",
@@ -10814,7 +10814,7 @@
 },
 {
 "code": "53958101",
-"name": "Ajuste al peso",
+"name": "Ajuste al peso - Gastos",
 "category": "Gastos",
 "nature_class": "Gastos",
 "relation": "Sin asignar",

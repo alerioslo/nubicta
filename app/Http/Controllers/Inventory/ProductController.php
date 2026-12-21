@@ -6,6 +6,7 @@ use App\Exports\ProductsExport;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\DashboardController;
 use App\Models\AccountGroup;
+use App\Models\DianSalesProductMapping;
 use App\Models\InventoryMovement;
 use App\Models\PriceList;
 use App\Models\Product;
@@ -19,7 +20,9 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -66,6 +69,30 @@ class ProductController extends Controller
 
     public function create(Request $request): Response
     {
+        if ($request->filled('dian_venta_item')) {
+            Gate::authorize('ventas.ver');
+            Gate::authorize('ventas.crear');
+            $line = DB::table('dian_sales_inbox_line_items')->where('company_id', CurrentCompany::id())
+                ->find($request->integer('dian_venta_item'));
+            abort_unless($line, 404);
+            $taxType = match ($line->tax_scheme) {
+                '01' => 'IVA',
+                '04' => 'Impoconsumo',
+                default => null,
+            };
+            $taxes = $taxType ? Tax::query()->where('active', true)->where('fixed_value', false)
+                ->where('type', $taxType)->where('dian_code', $line->tax_scheme)
+                ->where('percentage', $line->tax_percent)->limit(2)->get(['id']) : collect();
+            $priceListId = PriceList::query()->where('active', true)->orderBy('position')->value('id');
+            $copy = [
+                'dian_sales_line_id' => $line->id, 'dian_import' => true,
+                'code' => $line->source_code ?? '', 'name' => $line->description,
+                'tax_ids' => $taxes->count() === 1 ? [$taxes->first()->id] : [],
+                'tax_included' => false, 'prices' => $priceListId ? [$priceListId => (float) $line->price] : [],
+            ];
+
+            return $this->form(null, 'Product', $copy);
+        }
         if ($source = Product::find($request->integer('copiar') ?: null)) {
             $copy = $this->payload($source->load(['taxes:id', 'prices', 'comboItems.product:id,code,name']));
             $copy = [...collect($copy)->except(['id', 'siigo_id', 'stock', 'average_cost', 'created_at', 'updated_at'])->all(), 'code' => '', 'name' => "{$source->name} (copia)"];
@@ -132,8 +159,27 @@ class ProductController extends Controller
     {
         $product = DB::transaction(function () use ($request) {
             $data = $this->validated($request);
+            $line = null;
+            if ($request->filled('dian_sales_line_id')) {
+                Gate::authorize('ventas.ver');
+                Gate::authorize('ventas.crear');
+                DB::table('companies')->where('id', CurrentCompany::id())->lockForUpdate()->first();
+                $line = DB::table('dian_sales_inbox_line_items')->where('company_id', CurrentCompany::id())
+                    ->lockForUpdate()->find($request->integer('dian_sales_line_id'));
+                if (! $line) {
+                    throw ValidationException::withMessages(['code' => 'El ítem DIAN ya no está disponible en esta empresa.']);
+                }
+                if (DianSalesProductMapping::query()->where('source_key', $line->source_key)->lockForUpdate()->first()) {
+                    throw ValidationException::withMessages(['code' => 'Este ítem ya tiene un mapeo general. Revísalo antes de crear otro producto.']);
+                }
+            }
             $product = Product::create($this->attributes($data));
             $this->syncRelations($product, $data);
+            if ($line) {
+                DianSalesProductMapping::create([
+                    'source_key' => $line->source_key, 'product_id' => $product->id, 'updated_by' => $request->user()->id,
+                ]);
+            }
 
             return $product;
         });

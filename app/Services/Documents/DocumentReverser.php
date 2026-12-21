@@ -32,7 +32,9 @@ class DocumentReverser
     public function blocker(Model $doc, bool $editing = false): ?string
     {
         if (($doc->source ?? 'erp') !== 'erp') {
-            return 'Los documentos importados de Siigo son de solo consulta.';
+            return $doc->source === 'dian'
+                ? 'Los documentos emitidos en otro sistema son de solo consulta; corrígelos mediante notas.'
+                : 'Los documentos importados de Siigo son de solo consulta.';
         }
         if (in_array($doc->status, ['annulled'], true)) {
             return 'El documento ya está anulado.';

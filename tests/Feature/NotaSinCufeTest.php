@@ -8,6 +8,7 @@ use App\Models\DianSetting;
 use App\Models\DianTransmission;
 use App\Models\SalesDocument;
 use App\Services\Dian\DianService;
+use App\Services\Dian\DocumentMapper;
 use App\Support\CurrentCompany;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use RuntimeException;
@@ -88,5 +89,48 @@ class NotaSinCufeTest extends TestCase
         $this->assertNull($this->dian()->referenceProblem($nc));
         $this->assertNull($this->dian()->referenceProblem($ext));
         $this->assertNull($this->dian()->referenceProblem($fv));
+    }
+
+    public function test_nota_preserves_the_original_reference_of_an_imported_invoice(): void
+    {
+        $key = str_repeat('a', 96);
+        $fv = $this->doc(['type' => 'FV', 'number' => 37, 'name' => 'FV-1-37', 'cufe' => $key]);
+        $nc = $this->doc(['type' => 'NC', 'number' => 29, 'name' => 'NC-1-29', 'related_document_id' => $fv->id, 'reason' => '2']);
+        \App\Models\DianSalesInboxDocument::create([
+            'cufe' => $key, 'document_class' => 'FV', 'number' => 'EXT00037', 'issue_date' => '2025-11-03',
+            'customer_identification' => '900000001', 'total' => 1000, 'status' => 'Causada',
+            'sales_document_id' => $fv->id, 'xml_path' => 'unused.xml', 'source' => 'archivo',
+        ]);
+        $mapped = (new DocumentMapper(DianSetting::current(), $this->company))->sales($nc);
+        $this->assertSame(['number' => 'EXT00037', 'key' => $key, 'date' => '2025-11-03'], $mapped['reference']);
+        foreach (['NC', 'ND'] as $kind) {
+            $mapped['kind'] = $kind;
+            $xml = (new \App\Services\Dian\UblBuilder)->build($mapped)['xml'];
+            $document = new \DOMDocument;
+            $this->assertTrue($document->loadXML($xml));
+            $xpath = new \DOMXPath($document);
+            $xpath->registerNamespace('cac', 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2');
+            $xpath->registerNamespace('cbc', 'urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2');
+            $this->assertSame('EXT00037', $xpath->evaluate('string(//cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID)'));
+            $this->assertSame($key, $xpath->evaluate('string(//cac:BillingReference/cac:InvoiceDocumentReference/cbc:UUID)'));
+            $this->assertSame('2025-11-03', $xpath->evaluate('string(//cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate)'));
+        }
+
+    }
+
+    public function test_manual_historical_type_cannot_be_used_to_emit_a_new_invoice(): void
+    {
+        $type = \App\Models\DocumentType::create([
+            'type' => 'FV', 'code' => 'H', 'name' => 'Histórico', 'active' => true,
+            'automatic_number' => false, 'electronic_type' => 'NoElectronic', 'consecutive' => 1,
+        ]);
+        $invoice = $this->doc(['type' => 'FV', 'number' => 1, 'name' => 'FV-H-1', 'document_type_id' => $type->id]);
+        try {
+            $this->dian()->emit($invoice);
+            $this->fail('El tipo histórico no debe servir para una nueva emisión.');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('no puede utilizarse para emitir', $e->getMessage());
+        }
+        $this->assertSame(0, DianTransmission::withoutGlobalScopes()->count());
     }
 }
