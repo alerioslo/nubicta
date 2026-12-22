@@ -527,6 +527,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/bandeja-dian/reglas/clientes', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'saveRule'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
     Route::delete('/bandeja-dian/reglas/clientes/{id}', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'deleteRule'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);
     Route::post('/bandeja-dian/reglas/pagos-venta', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'savePayment'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/reglas/pagos-venta/confirmacion-masiva', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'paymentMassAssignmentChallenge'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
     Route::delete('/bandeja-dian/reglas/pagos-venta/{id}', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'deletePayment'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);
     Route::post('/bandeja-dian/reglas/productos-venta', [\App\Http\Controllers\Sales\DianProductMappingController::class, 'save'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
     Route::delete('/bandeja-dian/reglas/productos-venta/{id}', [\App\Http\Controllers\Sales\DianProductMappingController::class, 'destroy'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);

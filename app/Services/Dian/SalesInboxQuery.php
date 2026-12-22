@@ -18,6 +18,7 @@ class SalesInboxQuery
             ->when($filters['desde'] ?? null, fn ($q, $date) => $q->whereDate('issue_date', '>=', $date))
             ->when($filters['hasta'] ?? null, fn ($q, $date) => $q->whereDate('issue_date', '<=', $date))
             ->when($status === 'Pendiente', fn ($q) => $q->where('status', 'Pendiente'))
+            ->when($status === 'PendienteNoExcluido', fn ($q) => $q->where('status', 'Pendiente')->where('mass_excluded', false))
             ->when($status === 'Manual', fn ($q) => $q->where('status', 'Pendiente')->whereNull('mass_ready_at')->where('mass_excluded', false))
             ->when($status === 'Listo', fn ($q) => $q->where('status', 'Pendiente')->whereNotNull('mass_ready_at')->where('mass_excluded', false))
             ->when($status === 'Excluido', fn ($q) => $q->where('status', 'Pendiente')->where('mass_excluded', true))

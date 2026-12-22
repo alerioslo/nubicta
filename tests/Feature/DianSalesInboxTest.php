@@ -8,6 +8,7 @@ use App\Http\Controllers\Inventory\ProductController;
 use App\Http\Controllers\Sales\DianProductMappingController;
 use App\Http\Controllers\Sales\DianCustomerRuleController;
 use App\Models\User;
+use App\Models\DianSalesCustomerPayment;
 use App\Models\DianSalesCustomerRule;
 use App\Models\DianSalesProductMapping;
 use App\Models\DianSalesMassRun;
@@ -16,6 +17,7 @@ use App\Jobs\ProcessDianSalesMassDocument;
 use App\Services\Dian\InboxDirection;
 use App\Services\Dian\InboxImporter;
 use App\Services\Dian\SalesInbox;
+use App\Services\Dian\SalesInboxQuery;
 use App\Services\Dian\SalesProductResolver;
 use App\Services\Dian\SalesCausation;
 use App\Services\Dian\SalesDocumentVerification;
@@ -31,6 +33,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -500,6 +503,83 @@ class DianSalesInboxTest extends TestCase
         $this->assertSame($pending->customer_name, $rows->items()[0]->customer_name);
         $this->assertTrue((bool) $rows->items()[0]->pending);
         $this->assertNull($rows->items()[0]->payment_method_id);
+    }
+
+    public function test_sales_payment_mass_assignment_updates_only_customers_without_a_valid_payment(): void
+    {
+        $companyId = $this->company();
+        Storage::fake('local');
+        $user = User::forceCreate([
+            'company_id' => $companyId, 'name' => 'Administrador', 'email' => 'admin@example.test',
+            'password' => 'unused', 'is_superadmin' => true,
+        ]);
+        $inbox = app(SalesInbox::class);
+        $inbox->ingest($this->invoice(str_repeat('1', 96)), 'archivo');
+        $inbox->ingest(str_replace('123456789', '987654321', $this->invoice(str_repeat('2', 96))), 'archivo');
+        $inbox->ingest(str_replace('123456789', '555555555', $this->invoice(str_repeat('3', 96))), 'archivo');
+        $paymentId = DB::table('payment_methods')->insertGetId([
+            'company_id' => $companyId, 'name' => 'Contado', 'type' => 'Otro', 'document_types' => '["FV"]',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $existingPaymentId = DB::table('payment_methods')->insertGetId([
+            'company_id' => $companyId, 'name' => 'Crédito', 'type' => 'Cartera', 'document_types' => '["FV"]',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $invalidPaymentId = DB::table('payment_methods')->insertGetId([
+            'company_id' => $companyId, 'name' => 'Inactivo', 'type' => 'Otro',
+            'document_types' => '["FV"]', 'active' => false, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DianSalesCustomerPayment::create([
+            'customer_identification' => '123456789', 'payment_method_id' => $existingPaymentId,
+        ]);
+        DianSalesCustomerPayment::create([
+            'customer_identification' => '987654321', 'payment_method_id' => $invalidPaymentId,
+        ]);
+
+        $session = app('session.store');
+        $challengeRequest = Request::create('/bandeja-dian/reglas/pagos-venta/confirmacion-masiva', 'POST');
+        $challengeRequest->setUserResolver(fn () => $user);
+        $challengeRequest->setLaravelSession($session);
+        $challenge = app(DianCustomerRuleController::class)->paymentMassAssignmentChallenge($challengeRequest)->getData(true)['code'];
+
+        $saveRequest = Request::create('/bandeja-dian/reglas/pagos-venta', 'POST', [
+            'customer' => '123456789',
+            'payment_method_id' => $paymentId,
+            'mass_assign' => true,
+            'bulk_confirmation' => strtolower($challenge),
+        ]);
+        $saveRequest->setUserResolver(fn () => $user);
+        $saveRequest->setLaravelSession($session);
+        $response = app(DianCustomerRuleController::class)->savePayment($saveRequest);
+
+        $this->assertSame('Se asignó la forma de pago a 2 clientes con documentos pendientes.', $response->getSession()->get('success'));
+        $this->assertDatabaseHas('dian_sales_customer_payments', [
+            'company_id' => $companyId, 'customer_identification' => '987654321',
+            'payment_method_id' => $paymentId, 'active' => true,
+        ]);
+        $this->assertDatabaseHas('dian_sales_customer_payments', [
+            'company_id' => $companyId, 'customer_identification' => '555555555',
+            'payment_method_id' => $paymentId, 'active' => true,
+        ]);
+        $this->assertDatabaseHas('dian_sales_customer_payments', [
+            'company_id' => $companyId, 'customer_identification' => '123456789',
+            'payment_method_id' => $existingPaymentId, 'active' => true,
+        ]);
+
+        $reuseRequest = Request::create('/bandeja-dian/reglas/pagos-venta', 'POST', [
+            'customer' => '123456789',
+            'payment_method_id' => $paymentId,
+            'mass_assign' => true,
+            'bulk_confirmation' => $challenge,
+        ]);
+        $reuseRequest->setUserResolver(fn () => $user);
+        $reuseRequest->setLaravelSession($session);
+        try {
+            app(DianCustomerRuleController::class)->savePayment($reuseRequest);
+            $this->fail('El código de confirmación masiva debe ser de un solo uso.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('bulk_confirmation', $exception->errors());
+        }
     }
 
     public function test_customer_search_preserves_leading_zeroes_and_letters(): void
@@ -1144,6 +1224,47 @@ class DianSalesInboxTest extends TestCase
         $this->assertSame($document->id, $page['props']['docs']['data'][0]['id']);
         $this->assertTrue($page['props']['docs']['data'][0]['massReady']);
         $this->assertSame($run->id, $page['props']['massRuns'][0]['id']);
+    }
+
+    public function test_sales_inbox_orders_documents_by_issue_date_then_number_descending(): void
+    {
+        [, $user, $newest] = $this->massFixture();
+        $sameDateLowerNumber = app(SalesInbox::class)->ingest($this->invoice(str_repeat('8', 96)), 'archivo');
+        $sameDateHigherNumber = app(SalesInbox::class)->ingest($this->invoice(str_repeat('9', 96)), 'archivo');
+        $newest->update(['issue_date' => '2026-12-02', 'number' => 'FV-2']);
+        $sameDateLowerNumber->update(['issue_date' => '2026-12-02', 'number' => 'FV-10']);
+        $sameDateHigherNumber->update(['issue_date' => '2026-12-03', 'number' => 'FV-1']);
+        $request = Request::create('/bandeja-dian', 'GET', ['pestana' => 'ventas', 'estado' => 'Todos']);
+        $request->headers->set('X-Inertia', 'true');
+        $request->setUserResolver(fn () => $user);
+        $request->setLaravelSession($this->app['session.store']);
+
+        $page = app(DianInboxController::class)->index($request)->toResponse($request)->getData(true);
+
+        $this->assertSame(
+            [$sameDateHigherNumber->id, $newest->id, $sameDateLowerNumber->id],
+            array_column($page['props']['docs']['data'], 'id')
+        );
+    }
+
+    public function test_sales_pending_not_excluded_filter_includes_ready_and_manual_documents_only(): void
+    {
+        [, , $manualDocument, $xml] = $this->massFixture();
+        $readyDocument = app(SalesInbox::class)->ingest(
+            str_replace(str_repeat('7', 96), str_repeat('8', 96), $xml),
+            'archivo'
+        );
+        $readyDocument->update(['mass_ready_at' => now()]);
+        $excludedDocument = app(SalesInbox::class)->ingest(
+            str_replace(str_repeat('7', 96), str_repeat('9', 96), $xml),
+            'archivo'
+        );
+        $excludedDocument->update(['mass_excluded' => true]);
+
+        $ids = app(SalesInboxQuery::class)->filtered(['estado' => 'PendienteNoExcluido'])
+            ->orderBy('id')->pluck('id')->all();
+
+        $this->assertSame([$manualDocument->id, $readyDocument->id], $ids);
     }
 
     public function test_mass_causation_respects_exclusion_during_dian_verification(): void

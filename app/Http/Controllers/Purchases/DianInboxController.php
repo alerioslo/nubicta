@@ -41,6 +41,7 @@ class DianInboxController extends Controller
 {
     public const STATUSES = [
         'Pendiente' => 'Pendientes por causar', 'Manual' => 'Pendientes causación manual',
+        'PendienteNoExcluido' => 'Pendientes no excluidos de masiva',
         'Listo' => 'Listos para causación masiva',
         'Excluido' => 'Excluidos de masiva',
         'Causada' => 'Causada', 'CausadaMasiva' => 'Causada/Masiva',
@@ -128,7 +129,7 @@ class DianInboxController extends Controller
                 ->when($filters['desde'], fn ($q, $date) => $q->whereDate('issue_date', '>=', $date))
                 ->when($filters['hasta'], fn ($q, $date) => $q->whereDate('issue_date', '<=', $date))
                 ->when(in_array($status, ['Pendiente', 'Causada'], true), fn ($q) => $q->where('status', $status)))
-            ->orderByDesc('issue_date')->orderByDesc('id')
+            ->orderByDesc('issue_date')->orderByDesc('number')->orderByDesc('id')
             ->paginate((int) $request->input('per_page', 10))->withQueryString();
         $sales = SalesDocument::query()->whereIn('id', $docs->pluck('sales_document_id')->filter())->get()->keyBy('id');
         $syncs = DianInboxSync::query()
@@ -274,7 +275,7 @@ class DianInboxController extends Controller
     {
         return $request->validate([
             'q' => ['nullable', 'string', 'max:255'],
-            'estado' => ['nullable', 'string', 'in:Pendiente,Manual,Listo,Excluido,Causada,CausadaMasiva'],
+            'estado' => ['nullable', 'string', 'in:Pendiente,Manual,PendienteNoExcluido,Listo,Excluido,Causada,CausadaMasiva'],
             'desde' => ['nullable', 'date'],
             'hasta' => ['nullable', 'date', 'after_or_equal:desde'],
         ]);
@@ -291,6 +292,7 @@ class DianInboxController extends Controller
             ->when($filters['desde'] ?? null, fn ($q, $date) => $q->whereDate('issue_date', '>=', $date))
             ->when($filters['hasta'] ?? null, fn ($q, $date) => $q->whereDate('issue_date', '<=', $date))
             ->when($status === 'Pendiente', fn ($q) => $q->where('status', 'Pendiente'))
+            ->when($status === 'PendienteNoExcluido', fn ($q) => $q->where('status', 'Pendiente')->where('mass_excluded', false))
             ->when($status === 'Manual', fn ($q) => $q->where('status', 'Pendiente')->whereNull('mass_ready_at'))
             ->when($status === 'Listo', fn ($q) => $q->where('status', 'Pendiente')->whereNotNull('mass_ready_at')->where('mass_excluded', false))
             ->when($status === 'Excluido', fn ($q) => $q->where('status', 'Pendiente')->where('mass_excluded', true))

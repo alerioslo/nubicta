@@ -49,6 +49,15 @@ function importRules(event) {
         onSuccess: () => transferForm.reset(),
     });
 }
+function inboxUrl(nit, name, direction) {
+    const params = new URLSearchParams({
+        pestana: direction,
+        estado: 'Todos',
+        q: String(name || nit || ''),
+    });
+
+    return `/bandeja-dian?${params.toString()}`;
+}
 
 function moveListTab(event) {
     const tabs = [...(props.direction === 'ventas' && props.canViewSales ? ['products'] : []), 'mapping', 'payments'];
@@ -411,7 +420,11 @@ function clearPayment() {
                 <thead><tr><th>Tercero</th><th>Regla</th><th>Destino</th><th>Origen</th><th>Estado</th><th>Acciones</th></tr></thead>
                 <tbody>
                     <tr v-for="rule in rules.data" :key="rule.id">
-                        <td>{{ rule.supplier_nit }} - {{ rule.supplier_name }}</td>
+                        <td>
+                            <a :href="inboxUrl(rule.supplier_nit, rule.supplier_name, 'compras')" target="_blank" rel="noopener noreferrer" class="font-semibold text-primary hover:underline">
+                                {{ rule.supplier_nit }} - {{ rule.supplier_name }}
+                            </a>
+                        </td>
                         <td>{{ rule.scope_label }}</td>
                         <td>
                             <span>{{ rule.pending ? '' : `${rule.target_type} · ` }}{{ rule.target_label }}</span>
@@ -458,7 +471,11 @@ function clearPayment() {
                 <thead><tr><th>Tercero</th><th>Regla</th><th>Destino</th><th>Estado</th><th>Acciones</th></tr></thead>
                 <tbody>
                     <tr v-for="payment in payments.data" :key="payment.supplier_nit">
-                        <td>{{ payment.supplier_nit }} - {{ payment.supplier_name }}</td>
+                        <td>
+                            <a :href="inboxUrl(payment.supplier_nit, payment.supplier_name, 'compras')" target="_blank" rel="noopener noreferrer" class="font-semibold text-primary hover:underline">
+                                {{ payment.supplier_nit }} - {{ payment.supplier_name }}
+                            </a>
+                        </td>
                         <td>Forma de pago del tercero</td>
                         <td>
                             <span>{{ payment.payment_method || 'Pendiente' }}</span>

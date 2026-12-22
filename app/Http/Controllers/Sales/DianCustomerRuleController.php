@@ -223,18 +223,33 @@ class DianCustomerRuleController extends Controller
 
     public function savePayment(Request $request): RedirectResponse
     {
-        $data = $request->validate(['customer' => ['required', 'string', 'max:40'], 'payment_method_id' => ['required', 'integer']]);
+        $data = $request->validate([
+            'customer' => ['required', 'string', 'max:40'],
+            'payment_method_id' => ['required', 'integer'],
+            'mass_assign' => ['sometimes', 'boolean'],
+            'bulk_confirmation' => ['nullable', 'string', 'size:6'],
+        ]);
         $customer = SupplierIdentifier::normalize($data['customer']);
-        $doc = DianSalesInboxDocument::query()->where('customer_identification', $customer)->latest('id')->first();
-        if (! $doc) {
-            throw ValidationException::withMessages(['customer' => 'Selecciona un cliente presente en las ventas importadas.']);
-        }
         $method = PaymentMethod::query()->where('active', true)->find($data['payment_method_id']);
         if (! $method || ! in_array('FV', (array) $method->document_types, true)) {
             throw ValidationException::withMessages(['payment_method_id' => 'Selecciona una forma de pago activa para ventas.']);
         }
-        DB::transaction(function () use ($customer, $doc, $method, $request) {
+        $massAssign = (bool) ($data['mass_assign'] ?? false);
+        if ($massAssign) {
+            $this->verifyPaymentMassAssignmentChallenge($request, $data['bulk_confirmation'] ?? null);
+        } else {
+            $doc = DianSalesInboxDocument::query()->where('customer_identification', $customer)->latest('id')->first();
+            if (! $doc) {
+                throw ValidationException::withMessages(['customer' => 'Selecciona un cliente presente en las ventas importadas.']);
+            }
+        }
+        $affected = DB::transaction(function () use ($customer, $method, $request, $massAssign) {
             DB::table('companies')->where('id', CurrentCompany::id())->lockForUpdate()->first();
+            if ($massAssign) {
+                return $this->assignPaymentToPendingCustomers($method, $request);
+            }
+
+            $doc = DianSalesInboxDocument::query()->where('customer_identification', $customer)->latest('id')->firstOrFail();
             $payment = DianSalesCustomerPayment::query()->where('customer_identification', $customer)->lockForUpdate()->first();
             $values = [
                 'customer_name' => $doc->customer_name, 'payment_method_id' => $method->id, 'active' => true,
@@ -246,9 +261,96 @@ class DianCustomerRuleController extends Controller
             } else {
                 DianSalesCustomerPayment::create(['customer_identification' => $customer, ...$values]);
             }
+
+            return 1;
         });
 
-        return back()->with('success', 'Se guardó la forma de pago del cliente.');
+        return back()->with('success', $massAssign
+            ? "Se asignó la forma de pago a {$affected} clientes con documentos pendientes."
+            : 'Se guardó la forma de pago del cliente.');
+    }
+
+    public function paymentMassAssignmentChallenge(Request $request): JsonResponse
+    {
+        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+        $code = '';
+        for ($i = 0; $i < 6; $i++) {
+            $code .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+        }
+        $request->session()->put($this->paymentMassChallengeKey(), [
+            'code' => $code, 'expires_at' => now()->addMinutes(10)->timestamp,
+            'user_id' => $request->user()->id, 'company_id' => CurrentCompany::id(),
+        ]);
+
+        return response()->json(['code' => $code]);
+    }
+
+    private function assignPaymentToPendingCustomers(PaymentMethod $method, Request $request): int
+    {
+        $companyId = CurrentCompany::id();
+        $customers = DB::table('dian_sales_inbox_documents')
+            ->where('company_id', $companyId)->where('status', 'Pendiente')
+            ->whereNotNull('customer_identification')
+            ->selectRaw('customer_identification, MAX(customer_name) as customer_name')
+            ->groupBy('customer_identification')->get();
+        if ($customers->isEmpty()) {
+            return 0;
+        }
+
+        $validMethodIds = PaymentMethod::query()->where('active', true)
+            ->where('document_types', 'like', '%"FV"%')->select('id');
+        $customersWithValidPayment = DianSalesCustomerPayment::query()
+            ->where('active', true)->whereIn('payment_method_id', $validMethodIds)
+            ->pluck('customer_identification')->flip();
+        $now = now();
+        $rows = $customers
+            ->reject(fn ($row) => isset($customersWithValidPayment[$row->customer_identification]))
+            ->map(fn ($row) => [
+                'company_id' => $companyId,
+                'customer_identification' => $row->customer_identification,
+                'customer_name' => $row->customer_name,
+                'payment_method_id' => $method->id,
+                'active' => true,
+                'source_missing' => false,
+                'target_missing' => false,
+                'validation_message' => null,
+                'import_metadata' => null,
+                'updated_by' => $request->user()->id,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->values();
+        if ($rows->isEmpty()) {
+            return 0;
+        }
+
+        DianSalesCustomerPayment::query()->upsert(
+            $rows->all(),
+            ['company_id', 'customer_identification'],
+            ['customer_name', 'payment_method_id', 'active', 'source_missing', 'target_missing', 'validation_message', 'import_metadata', 'updated_by', 'updated_at']
+        );
+
+        return $rows->count();
+    }
+
+    private function verifyPaymentMassAssignmentChallenge(Request $request, ?string $provided): void
+    {
+        $key = $this->paymentMassChallengeKey();
+        $challenge = $request->session()->get($key);
+        if (! is_string($provided) || strlen($provided) !== 6
+            || ! is_array($challenge) || ($challenge['expires_at'] ?? 0) < now()->timestamp
+            || ($challenge['user_id'] ?? null) !== $request->user()->id
+            || ($challenge['company_id'] ?? null) !== CurrentCompany::id()
+            || ! is_string($challenge['code'] ?? null) || ! hash_equals($challenge['code'], strtoupper($provided))) {
+            throw ValidationException::withMessages([
+                'bulk_confirmation' => 'La confirmación masiva no es válida o venció. Desactiva y vuelve a activar la opción para generar un código nuevo.',
+            ]);
+        }
+        $request->session()->forget($key);
+    }
+
+    private function paymentMassChallengeKey(): string
+    {
+        return 'dian_sales_customer_payment_mass_challenge';
     }
 
     public function deletePayment(int $id): RedirectResponse
