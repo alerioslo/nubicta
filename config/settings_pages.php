@@ -95,18 +95,18 @@ return [
     ],
     'ia' => [
         'title' => 'Asistente de inteligencia artificial',
-        'notice' => 'La IA se usa en la Importacion de extractos y Bandeja DIAN para vincular los productos de las facturas recibidas con los productos creados en el ERP. Funciona con cualquier servicio compatible con la API de OpenAI (OpenCode Zen, OpenRouter, Ollama, LM Studio...). Los precios siempre se toman de la factura, nunca de la IA.',
+        'notice' => 'Funciona con cualquier servicio compatible con la API de OpenAI (OpenCode Zen, OpenRouter, Ollama, LM Studio...). La IA se usa en importacion de extractos pdf y la Bandeja DIAN para vincular los productos de las facturas recibidas con los productos creados en el ERP, los precios siempre se toman de la factura, nunca de la IA.',
         'test' => 'Probar conexión',
         'sections' => [
             ['title' => 'Conexión', 'fields' => [
-                ['key' => 'enabled', 'label' => 'Habilitar asistente IA', 'type' => 'toggle', 'default' => false],
+                ['key' => 'enabled', 'label' => 'Usar IA', 'type' => 'toggle', 'default' => false],
                 ['key' => 'url', 'label' => 'URL de la API', 'type' => 'text', 'default' => 'https://opencode.ai/zen/v1', 'help' => 'URL base (termina en /v1) o completa hasta /chat/completions.'],
                 ['key' => 'token', 'label' => 'Token', 'type' => 'password', 'help' => 'Se guarda cifrado. Se envía como "Authorization: Bearer <token>".'],
                 ['key' => 'model', 'label' => 'Modelo', 'type' => 'text', 'default' => 'glm-4.7-flash'],
                 ['key' => 'temperature', 'label' => 'Temperatura (0 a 2)', 'type' => 'number', 'default' => 0, 'min' => 0, 'max' => 2, 'step' => 0.1,
                     'help' => '0 mantiene el comportamiento actual. Algunos modelos, como GPT-6 Luna en Bedrock, requieren 1.'],
                 ['key' => 'timeout', 'label' => 'Tiempo máximo de respuesta (segundos)', 'type' => 'number', 'default' => 90],
-                ['key' => 'min_confidence', 'label' => 'Confianza mínima (0 a 100)', 'type' => 'number', 'default' => 70, 'help' => 'En causacion DIAN, Por debajo de este valor la línea queda sin producto para que la elijas a mano.'],
+                ['key' => 'min_confidence', 'label' => 'Confianza mínima para vincular (0 a 100)', 'type' => 'number', 'default' => 70, 'help' => 'En causacion DIAN, por debajo de este valor la línea queda sin producto para que la elijas a mano.'],
             ]],
         ],
     ],
