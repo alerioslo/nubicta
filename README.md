@@ -31,7 +31,7 @@ Sitio web, guía de habilitación y versión en la nube: [nubicta.online](https:
 |---|---|
 | **Ventas** | Cotizaciones, remisiones, factura electrónica de venta, notas crédito y débito, recibos de caja, facturas recurrentes, cartera y gestión de cobro. |
 | **Compras y gastos** | Facturas de proveedor, documento soporte electrónico y notas de ajuste, comprobantes de egreso, órdenes de compra. |
-| **Bandeja DIAN / RADIAN** | Recepción de facturas de proveedores por correo (IMAP), acuse de recibo, recibo del bien, aceptación expresa y reclamo. |
+| **Bandeja DIAN / RADIAN** | Documentos recibidos y emitidos, carga de listados y XML/ZIP, causación manual o por reglas; recepción de compras por correo (IMAP), acuse, recibo, aceptación y reclamo. |
 | **Productos e inventario** | Productos, servicios y combos, bodegas, listas de precios, kárdex, ajustes, traslados, conteo físico, importación por Excel y costeo mensual. |
 | **Cajas y bancos** | Cuentas bancarias y cajas, saldos desde la contabilidad, conciliación con extractos. |
 | **Nómina** | Empleados, liquidación mensual o quincenal, novedades, vacaciones, PILA, colillas, certificado de ingresos y retenciones. |
@@ -47,6 +47,16 @@ Sitio web, guía de habilitación y versión en la nube: [nubicta.online](https:
 - Asistente de habilitación: carga del certificado, set de pruebas de factura, documento soporte y nómina, y paso a producción.
 - Consulta de rangos de numeración en la DIAN y asociación automática a cada tipo de documento.
 - `AttachedDocument` y envío del ZIP al cliente por correo; reintento automático en cola cuando la DIAN no responde.
+
+### Documentos de venta emitidos en otro sistema
+
+En **Bandeja DIAN → Emitidas / Ventas** se pueden importar facturas y notas con el mismo listado de claves usado para compras o mediante XML/ZIP individuales. La sincronización por correo corresponde únicamente a compras. Si ya existe una venta del mismo cliente con el CUFE/CUDE, se enlaza sin crear otra.
+
+El mapeo general de productos aplica a todos los clientes; las reglas específicas y la regla predeterminada del cliente tienen prioridad. Configura también la forma de pago y, cuando corresponda, reglas de cuenta para cargos y redondeos. El preprocesamiento indica qué documentos están listos para causación masiva. La causación mueve inventario y genera cartera y contabilidad como una venta normal: revisa los saldos iniciales para no duplicar movimientos históricos.
+
+Para registrar cada clase de documento se necesita un tipo activo, manual y no electrónico; en la configuración del tipo desmarca «Numeración automática» y selecciona documento no electrónico. No consume un rango ni consecutivo DIAN. Se conserva el número original (hasta 30 caracteres por el límite del libro), y los documentos históricos no se reenvían. Antes de registrar uno nuevo se consulta la DIAN real con certificado y se exige aceptación y coincidencia del XML; el modo simulado no sirve como confirmación. Las notas nuevas usan la numeración electrónica propia y referencian el número, fecha y CUFE originales de la factura.
+
+Las divisas USD/EUR requieren una tasa válida del XML o una tasa ingresada en la revisión manual. Para ventas a crédito, la forma de pago debe permitir vencimiento si el XML indica una fecha posterior a la emisión. Los impuestos adicionales y las retenciones deben coincidir con impuestos activos y sus bases y valores calculados; cuando no puedan representarse sin diferencias se rechazan para revisión. Los cargos y redondeos necesitan cuentas explícitas en la revisión o en las reglas del cliente.
 
 ## Requisitos
 
@@ -107,10 +117,13 @@ El libro auxiliar importado se convierte en la contabilidad del ERP: saldos de b
 ## Pruebas
 
 ```bash
-php artisan test
+TEST_STORAGE="$(mktemp -d)"
+mkdir -p "$TEST_STORAGE/framework/views" "$TEST_STORAGE/framework/cache/data" "$TEST_STORAGE/framework/sessions" "$TEST_STORAGE/logs"
+APP_ENV=testing APP_CONFIG_CACHE="$TEST_STORAGE/config.php" APP_ROUTES_CACHE="$TEST_STORAGE/routes.php" \
+  DB_CONNECTION=sqlite DB_DATABASE=:memory: DB_URL= LARAVEL_STORAGE_PATH="$TEST_STORAGE" php artisan test
 ```
 
-Las pruebas de la DIAN validan el XML, la firma y los códigos CUFE/CUDS/CUNE sin enviar nada. Para ensayar sin conexión a la DIAN, activa el **modo simulado** en Configuración → Facturación electrónica.
+Las pruebas exigen SQLite en memoria y rechazan la configuración y las rutas cacheadas. El almacenamiento temporal evita que las pruebas que usan discos simulados borren archivos compartidos. Las pruebas de la DIAN validan el XML, la firma y los códigos CUFE/CUDS/CUNE sin enviar nada. Para ensayar sin conexión a la DIAN, activa el **modo simulado** en Configuración → Facturación electrónica.
 
 ## Tecnología
 

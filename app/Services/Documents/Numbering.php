@@ -97,6 +97,44 @@ class Numbering
         });
     }
 
+    /** @return array{0:int,1:string} */
+    public function takeHistoricalSale(DocumentType $type, string $original): array
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new \LogicException('La numeración histórica requiere una transacción.');
+        }
+        DB::table('companies')->where('id', CurrentCompany::id())->lockForUpdate()->first();
+        $type = DocumentType::query()->whereKey($type->id)->lockForUpdate()->firstOrFail();
+        if (! $type->active || $type->automatic_number || $type->electronic_type !== 'NoElectronic'
+            || ! in_array($type->type, ['FV', 'NC', 'ND'], true)) {
+            $this->fail('document_type', 'Selecciona un tipo de venta activo, manual y no electrónico para documentos históricos.');
+        }
+        $original = trim($original);
+        $number = $this->historicalNumber($original);
+        if (DB::table('sales_documents')->where('company_id', $type->company_id)
+            ->where(fn ($q) => $q->where('name', $original)->orWhere(fn ($w) => $w->where('document_type_id', $type->id)->where('number', $number)))
+            ->exists()
+            || DB::table('ledger_lines')->where('company_id', $type->company_id)->where('document', $original)->exists()) {
+            $this->fail('document_type', 'El número original ya está usado en el tipo de documento o en el libro contable.');
+        }
+
+        return [$number, $original];
+    }
+
+    public function historicalNumber(string $original): int
+    {
+        $original = trim($original);
+        if (mb_strlen($original) > 30 || ! preg_match('/^(.*?)([0-9]+)$/u', $original, $parts)) {
+            $this->fail('document_type', 'El número original debe terminar en un consecutivo numérico y no superar 30 caracteres por el límite del libro contable.');
+        }
+        $digits = ltrim($parts[2], '0') ?: '0';
+        $max = (string) PHP_INT_MAX;
+        if (strlen($digits) > strlen($max) || (strlen($digits) === strlen($max) && strcmp($digits, $max) > 0)) {
+            $this->fail('document_type', 'El consecutivo original supera el límite admitido.');
+        }
+        return (int) $digits;
+    }
+
     /** Rechaza fechas en periodos cerrados. */
     public function assertOpen(string $date): void
     {

@@ -174,6 +174,21 @@ class DianInboxFilterTest extends TestCase
         $this->assertSame([10], $ids);
     }
 
+    public function test_pending_not_excluded_filter_includes_ready_and_manual_but_not_excluded_or_caused_documents(): void
+    {
+        DB::table('dian_inbox_documents')->insert([
+            ['id' => 10, 'company_id' => 1, 'status' => 'Pendiente', 'mass_excluded' => true, 'mass_ready_at' => null],
+            ['id' => 11, 'company_id' => 1, 'status' => 'Pendiente', 'mass_excluded' => false, 'mass_ready_at' => now()],
+            ['id' => 12, 'company_id' => 1, 'status' => 'Causada', 'mass_excluded' => false, 'mass_ready_at' => null],
+            ['id' => 13, 'company_id' => 2, 'status' => 'Pendiente', 'mass_excluded' => false, 'mass_ready_at' => null],
+        ]);
+
+        $ids = $this->filteredDocuments(new DianInboxController, ['estado' => 'PendienteNoExcluido'])
+            ->orderBy('id')->pluck('id')->all();
+
+        $this->assertSame([1, 2, 11], $ids);
+    }
+
     public function test_missing_supplier_identifier_cannot_update_other_documents(): void
     {
         $this->expectException(ValidationException::class);

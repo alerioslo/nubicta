@@ -1,13 +1,18 @@
 <script setup>
 import { computed, reactive, ref } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
-import DocSearch from '../../Components/Forms/DocSearch.vue';
+import DianRuleSelect from './DianRuleSelect.vue';
 import Pager from '../../Components/Pager.vue';
+import DianProductMappings from './DianProductMappings.vue';
+import DianSalesCustomerRules from './DianSalesCustomerRules.vue';
 import { confirmDialog } from '../../composables/dialog';
 
 const props = defineProps({
     rules: Object, payments: Object, filters: Object, mappingFilters: Object, paymentFilters: Object,
     selectedSupplier: Object, origins: Object, canManage: Boolean,
+    salesProducts: Object, productFilters: Object, canViewPurchases: Boolean, canViewSales: Boolean,
+    canManageSales: Boolean, canTransferRules: Boolean, canCreateProduct: Boolean, initialList: String, salesUnavailable: Boolean,
+    direction: String, salesRules: Object, salesPayments: Object, customerFilter: String, customerName: String, customerRulesUnavailable: Boolean,
 });
 const f = reactive({ supplier_nit: '', ...props.filters });
 const mappingFilter = reactive({ item: '', origen: '', estado: '', ...props.mappingFilters });
@@ -18,7 +23,7 @@ const editingId = ref(null);
 const sourceIsDefault = ref(true);
 const paymentOpen = ref(false);
 const ruleOpen = ref(false);
-const activeList = ref('mapping');
+const activeList = ref(props.initialList ?? 'mapping');
 const massChallenges = reactive({ mapping: '', payment: '' });
 const challengeErrors = reactive({ mapping: '', payment: '' });
 const targetUrls = { Producto: '/api/buscar/productos', 'Cuenta contable': '/api/cuentas', 'Activo fijo': '/api/buscar/activos' };
@@ -30,10 +35,32 @@ const paymentForm = useForm({
     supplier_nit: '', supplier_name: '', payment_method_id: null, payment_method_label: '',
     mass_assign: false, bulk_confirmation: '',
 });
+const transferForm = useForm({ file: null });
 const sourceUrl = computed(() => `/bandeja-dian/reglas/items?supplier_nit=${encodeURIComponent(f.supplier_nit)}`);
 
+function importRules(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    transferForm.file = file;
+    transferForm.post('/bandeja-dian/reglas/importar', {
+        forceFormData: true,
+        preserveScroll: true,
+        onSuccess: () => transferForm.reset(),
+    });
+}
+function inboxUrl(nit, name, direction) {
+    const params = new URLSearchParams({
+        pestana: direction,
+        estado: 'Todos',
+        q: String(name || nit || ''),
+    });
+
+    return `/bandeja-dian?${params.toString()}`;
+}
+
 function moveListTab(event) {
-    const tabs = ['mapping', 'payments'];
+    const tabs = [...(props.direction === 'ventas' && props.canViewSales ? ['products'] : []), 'mapping', 'payments'];
     const currentIndex = tabs.indexOf(activeList.value);
     let nextIndex;
     if (event.key === 'Home') nextIndex = 0;
@@ -229,15 +256,32 @@ function clearPayment() {
     <div class="flex items-center justify-between border-b border-line bg-white px-[22px] py-[14px]">
         <div>
             <h1 class="text-[24px] font-semibold text-ink">Reglas de causación DIAN</h1>
-            <p class="mt-1 text-[13px] text-muted">Las reglas de IA quedan inactivas hasta que un usuario las revise y active.</p>
+            <p v-if="direction === 'compras'" class="mt-1 text-[13px] text-muted">Las reglas de IA quedan inactivas hasta que un usuario las revise y active.</p>
         </div>
-        <Link href="/bandeja-dian" class="s-btn s-btn-outline">Volver a la bandeja</Link>
+        <div class="flex flex-wrap items-center gap-2">
+            <template v-if="canTransferRules">
+                <a href="/bandeja-dian/reglas/exportar" class="s-btn s-btn-outline">Exportar reglas</a>
+                <label class="s-btn s-btn-outline" :class="{ 'pointer-events-none opacity-60': transferForm.processing }">
+                    Importar reglas
+                    <input class="sr-only" type="file" accept=".json,application/json" :disabled="transferForm.processing" @change="importRules" />
+                </label>
+            </template>
+            <Link href="/bandeja-dian" class="s-btn s-btn-outline">Volver a la bandeja</Link>
+        </div>
     </div>
+    <p v-if="canTransferRules" class="px-[22px] pt-2 text-[12px] text-muted">
+        El JSON no contiene IDs locales. Los destinos se enlazan por nombre exacto; las reglas incompletas quedan pendientes y se reintentan al importar documentos o volver a esta página.
+    </p>
+    <p v-if="transferForm.errors.file" class="s-error mx-[22px] mt-2">{{ transferForm.errors.file }}</p>
 
-    <section class="s-card mt-4 md:mx-[22px]">
+    <nav v-if="canViewPurchases && canViewSales" class="mt-4 flex gap-4 md:mx-[22px]" aria-label="Dirección de reglas">
+        <Link href="/bandeja-dian/reglas?direccion=compras" :class="direction === 'compras' ? 'font-semibold text-primary' : 'text-ink'">Compras</Link>
+        <Link href="/bandeja-dian/reglas?direccion=ventas" :class="direction === 'ventas' ? 'font-semibold text-primary' : 'text-ink'">Ventas</Link>
+    </nav>
+    <section v-if="direction === 'compras' && canViewPurchases && activeList !== 'products'" class="s-card mt-4 md:mx-[22px]">
         <form class="flex flex-wrap items-end gap-3 p-4" @submit.prevent="filter()">
             <label class="flex min-w-[260px] flex-1 flex-col text-[12px] text-ink">Tercero
-                <DocSearch
+                <DianRuleSelect
                     v-model="f.supplier_nit"
                     v-model:label="supplierLabel"
                     url="/bandeja-dian/reglas/proveedores"
@@ -247,7 +291,7 @@ function clearPayment() {
             </label>
         </form>
     </section>
-    <section v-if="canManage && f.supplier_nit" class="s-card mt-4 space-y-2 p-4 md:mx-[22px]">
+    <section v-if="direction === 'compras' && canManage && activeList !== 'products' && f.supplier_nit" class="s-card mt-4 space-y-2 p-4 md:mx-[22px]">
             <section class="rounded border border-line">
                 <button type="button" class="flex w-full items-center justify-between p-3 text-left font-semibold text-ink" @click="ruleOpen = !ruleOpen; paymentOpen = false; syncSupplierForms()">
                     <span>Crear/Editar Regla de mapeo de productos</span><span>{{ ruleOpen ? '−' : '+' }}</span>
@@ -257,7 +301,7 @@ function clearPayment() {
                     <div class="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(190px,0.9fr)_minmax(170px,0.8fr)_minmax(250px,1.5fr)_auto_auto] lg:items-end">
                         <label class="flex min-w-0 flex-col text-[12px] text-ink">Regla
                             <span class="flex min-h-9 items-center gap-2"><input v-model="sourceIsDefault" type="checkbox" @change="setRuleSourceMode" /> Regla predeterminada del tercero</span>
-                            <DocSearch v-if="!sourceIsDefault" :key="f.supplier_nit" :url="sourceUrl" v-model="ruleForm.source_key" v-model:label="ruleForm.source_description" placeholder="Buscar ítem pendiente o ya mapeado" @pick="setSource" />
+                            <DianRuleSelect v-if="!sourceIsDefault" :key="f.supplier_nit" :url="sourceUrl" v-model="ruleForm.source_key" v-model:label="ruleForm.source_description" placeholder="Seleccionar ítem pendiente o ya mapeado" @pick="setSource" />
                         </label>
                         <label class="flex min-w-0 flex-col text-[12px] text-ink">Tipo de destino
                             <select v-model="ruleForm.target_type" class="s-input" @change="setTargetType">
@@ -265,7 +309,7 @@ function clearPayment() {
                             </select>
                         </label>
                         <label class="flex min-w-0 flex-col text-[12px] text-ink">Destino
-                            <DocSearch v-model="ruleForm.target_id" v-model:label="ruleForm.target_label" :url="targetUrls[ruleForm.target_type]" placeholder="Buscar destino activo" />
+                            <DianRuleSelect v-model="ruleForm.target_id" v-model:label="ruleForm.target_label" :url="targetUrls[ruleForm.target_type]" placeholder="Seleccionar destino activo" />
                         </label>
                         <label class="flex min-h-9 items-center gap-2 whitespace-nowrap text-[13px] text-ink">
                             <input v-model="ruleForm.active" type="checkbox" />
@@ -300,7 +344,7 @@ function clearPayment() {
                 <form v-if="paymentOpen" class="grid grid-cols-1 gap-3 border-t border-line p-3 md:grid-cols-2" @submit.prevent="savePayment">
                     <p class="text-[12px] text-muted md:col-span-2">Tercero seleccionado: {{ supplierLabel }}. Se aplicará una sola forma de pago al total del documento.</p>
                     <label class="flex flex-col text-[12px] text-ink">Forma de pago habilitada para compras
-                        <DocSearch v-model="paymentForm.payment_method_id" v-model:label="paymentForm.payment_method_label" url="/bandeja-dian/reglas/formas-pago" placeholder="Buscar forma de pago" />
+                        <DianRuleSelect v-model="paymentForm.payment_method_id" v-model:label="paymentForm.payment_method_label" url="/bandeja-dian/reglas/formas-pago" placeholder="Seleccionar forma de pago" />
                     </label>
                     <div class="flex items-end gap-2">
                         <button type="submit" class="s-btn s-btn-primary" :disabled="paymentForm.processing || !paymentForm.payment_method_id || (paymentForm.mass_assign && (!massChallenges.payment || paymentForm.bulk_confirmation.toUpperCase() !== massChallenges.payment))">Guardar forma de pago</button>
@@ -325,6 +369,10 @@ function clearPayment() {
     </section>
 
     <nav class="mt-4 flex gap-[4px] border-b border-line md:mx-[22px]" role="tablist" aria-label="Listas de reglas DIAN">
+        <button v-if="direction === 'ventas' && canViewSales" id="products-tab" type="button" role="tab" aria-controls="products-panel" :aria-selected="activeList === 'products'"
+            :tabindex="activeList === 'products' ? 0 : -1" class="px-[12px] pb-[10px] text-[13px]"
+            :class="activeList === 'products' ? 'border-b-2 border-primary font-semibold text-primary' : 'text-ink'"
+            @click="activeList = 'products'" @keydown="moveListTab">Mapeo de productos</button>
         <button id="mapping-tab" type="button" role="tab" aria-controls="mapping-panel" :aria-selected="activeList === 'mapping'"
             :tabindex="activeList === 'mapping' ? 0 : -1" class="px-[12px] pb-[10px] text-[13px]"
             :class="activeList === 'mapping' ? 'border-b-2 border-primary font-semibold text-primary' : 'text-ink'"
@@ -335,7 +383,18 @@ function clearPayment() {
             @click="activeList = 'payments'" @keydown="moveListTab">Formas de pago por tercero</button>
     </nav>
 
-    <section v-if="activeList === 'mapping'" id="mapping-panel" class="s-card mt-0 md:mx-[22px]" role="tabpanel" aria-labelledby="mapping-tab">
+    <div v-if="direction === 'ventas' && activeList === 'products' && salesProducts" id="products-panel" role="tabpanel" aria-labelledby="products-tab">
+        <DianProductMappings :products="salesProducts" :filters="productFilters" :can-manage="canManageSales" :can-create="canCreateProduct" :direction="direction" />
+    </div>
+    <p v-else-if="direction === 'ventas' && activeList === 'products' && salesUnavailable" id="products-panel" role="tabpanel" aria-labelledby="products-tab" class="s-card p-4 text-[13px] text-muted md:mx-[22px]">
+        El mapeo de productos de ventas requiere ejecutar las migraciones pendientes.
+    </p>
+
+    <div v-show="direction === 'ventas' && activeList !== 'products'" :id="`${activeList}-panel`" role="tabpanel" :aria-labelledby="`${activeList}-tab`">
+        <DianSalesCustomerRules v-if="salesRules && salesPayments" :section="activeList" :rules="salesRules" :payments="salesPayments" :customer-filter="customerFilter" :customer-name="customerName" :can-manage="canManageSales" :mapping-status="mappingFilter.estado" :payment-status="paymentFilter.payment_estado" />
+        <p v-else-if="customerRulesUnavailable" class="s-card p-4 text-[13px] text-muted md:mx-[22px]">Las reglas de ventas requieren ejecutar las migraciones pendientes.</p>
+    </div>
+    <section v-if="direction === 'compras' && activeList === 'mapping'" id="mapping-panel" class="s-card mt-0 md:mx-[22px]" role="tabpanel" aria-labelledby="mapping-tab">
         <h2 class="border-b border-line px-4 py-3 text-[15px] font-semibold text-ink">Reglas de mapeo</h2>
         <form class="flex flex-wrap items-end gap-3 border-b border-line p-4" @submit.prevent="filter('mapping')">
             <label class="flex min-w-[220px] flex-1 flex-col text-[12px] text-ink">Buscar ítem o destino
@@ -351,6 +410,7 @@ function clearPayment() {
                 <select v-model="mappingFilter.estado" class="s-input" @change="filter('mapping')">
                     <option value="">Todos</option><option value="activa">Activas</option>
                     <option value="inactiva">Inactivas</option><option value="pendiente">Pendientes</option>
+                    <option value="origen_inexistente">Origen inexistente</option><option value="destino_inexistente">Destino inexistente</option>
                 </select>
             </label>
             <button type="submit" class="s-btn s-btn-outline">Filtrar reglas</button>
@@ -360,11 +420,20 @@ function clearPayment() {
                 <thead><tr><th>Tercero</th><th>Regla</th><th>Destino</th><th>Origen</th><th>Estado</th><th>Acciones</th></tr></thead>
                 <tbody>
                     <tr v-for="rule in rules.data" :key="rule.id">
-                        <td>{{ rule.supplier_nit }} - {{ rule.supplier_name }}</td>
+                        <td>
+                            <a :href="inboxUrl(rule.supplier_nit, rule.supplier_name, 'compras')" target="_blank" rel="noopener noreferrer" class="font-semibold text-primary hover:underline">
+                                {{ rule.supplier_nit }} - {{ rule.supplier_name }}
+                            </a>
+                        </td>
                         <td>{{ rule.scope_label }}</td>
-                        <td>{{ rule.pending ? '' : `${rule.target_type} · ` }}{{ rule.target_label }}</td>
+                        <td>
+                            <span>{{ rule.pending ? '' : `${rule.target_type} · ` }}{{ rule.target_label }}</span>
+                            <p v-if="rule.validation_message" class="mt-1 text-[11px] text-danger">{{ rule.validation_message }}</p>
+                        </td>
                         <td><span v-if="rule.origin" class="s-badge" :class="rule.origin === 'ia' ? 's-badge-warn' : 's-badge-ok'">{{ rule.origin === 'ia' ? 'IA' : 'Usuario' }}</span></td>
-                        <td><span class="s-badge" :class="rule.pending ? 's-badge-warn' : rule.active ? 's-badge-ok' : 's-badge-warn'">{{ rule.pending ? 'Pendiente' : rule.active ? 'Activa' : 'Inactiva' }}</span></td>
+                        <td><span class="s-badge" :class="rule.pending || rule.source_missing || rule.target_missing ? 's-badge-warn' : rule.active ? 's-badge-ok' : 's-badge-warn'">
+                            {{ rule.pending ? 'Pendiente' : rule.source_missing && rule.target_missing ? 'Origen y destino inexistentes' : rule.source_missing ? 'Origen inexistente' : rule.target_missing ? 'Destino inexistente' : rule.active ? 'Activa' : 'Inactiva' }}
+                        </span></td>
                         <td class="whitespace-nowrap">
                             <template v-if="canManage">
                                 <button v-if="rule.pending" type="button" class="mr-3 font-semibold text-primary hover:underline" @click="editRule(rule)">Crear regla</button>
@@ -382,7 +451,7 @@ function clearPayment() {
         <Pager v-if="rules.data.length" :paginator="rules" page-param="rules_page" per-page-param="rules_per_page" preserve-viewport />
     </section>
 
-    <section v-if="activeList === 'payments'" id="payments-panel" class="s-card mt-0 md:mx-[22px]" role="tabpanel" aria-labelledby="payments-tab">
+    <section v-if="direction === 'compras' && activeList === 'payments'" id="payments-panel" class="s-card mt-0 md:mx-[22px]" role="tabpanel" aria-labelledby="payments-tab">
         <h2 class="border-b border-line px-4 py-3 text-[15px] font-semibold text-ink">Formas de pago por tercero</h2>
         <form class="flex flex-wrap items-end gap-3 border-b border-line p-4" @submit.prevent="filter('payments')">
             <label class="flex min-w-[220px] flex-1 flex-col text-[12px] text-ink">Buscar forma de pago
@@ -390,7 +459,9 @@ function clearPayment() {
             </label>
             <label class="flex flex-col text-[12px] text-ink">Estado
                 <select v-model="paymentFilter.payment_estado" class="s-input" @change="filter('payments')">
-                    <option value="">Todos</option><option value="activa">Activas</option><option value="inactiva">Inactivas</option><option value="pendiente">Pendientes</option>
+                    <option value="">Todos</option><option value="activa">Activas</option><option value="inactiva">Inactivas</option>
+                    <option value="pendiente">Pendientes</option><option value="origen_inexistente">Origen inexistente</option>
+                    <option value="destino_inexistente">Destino inexistente</option>
                 </select>
             </label>
             <button type="submit" class="s-btn s-btn-outline">Filtrar formas de pago</button>
@@ -399,11 +470,20 @@ function clearPayment() {
             <table class="s-table dian-rule-list w-full">
                 <thead><tr><th>Tercero</th><th>Regla</th><th>Destino</th><th>Estado</th><th>Acciones</th></tr></thead>
                 <tbody>
-                    <tr v-for="payment in payments.data" :key="payment.id">
-                        <td>{{ payment.supplier_nit }} - {{ payment.supplier_name }}</td>
+                    <tr v-for="payment in payments.data" :key="payment.supplier_nit">
+                        <td>
+                            <a :href="inboxUrl(payment.supplier_nit, payment.supplier_name, 'compras')" target="_blank" rel="noopener noreferrer" class="font-semibold text-primary hover:underline">
+                                {{ payment.supplier_nit }} - {{ payment.supplier_name }}
+                            </a>
+                        </td>
                         <td>Forma de pago del tercero</td>
-                        <td>{{ payment.payment_method || 'Pendiente' }}</td>
-                        <td><span class="s-badge" :class="payment.row_status === 'activa' ? 's-badge-ok' : 's-badge-warn'">{{ payment.row_status === 'activa' ? 'Activa' : payment.row_status === 'inactiva' ? 'Inactiva' : 'Pendiente' }}</span></td>
+                        <td>
+                            <span>{{ payment.payment_method || 'Pendiente' }}</span>
+                            <p v-if="payment.validation_message" class="mt-1 text-[11px] text-danger">{{ payment.validation_message }}</p>
+                        </td>
+                        <td><span class="s-badge" :class="payment.row_status === 'activa' ? 's-badge-ok' : 's-badge-warn'">
+                            {{ payment.source_missing ? 'Origen inexistente' : payment.target_missing ? 'Destino inexistente' : payment.row_status === 'activa' ? 'Activa' : payment.row_status === 'inactiva' ? 'Inactiva' : 'Pendiente' }}
+                        </span></td>
                         <td>
                             <template v-if="canManage">
                                 <button type="button" class="mr-3 font-semibold text-primary hover:underline" @click="editPayment(payment)">{{ payment.row_type === 'pendiente' ? 'Configurar' : 'Editar' }}</button>

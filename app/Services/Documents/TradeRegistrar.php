@@ -3,6 +3,7 @@
 namespace App\Services\Documents;
 
 use App\Models\Contact;
+use App\Models\Account;
 use App\Models\DocumentType;
 use App\Models\FixedAsset;
 use App\Models\PaymentMethod;
@@ -18,6 +19,7 @@ use App\Support\CurrentCompany;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -40,17 +42,20 @@ class TradeRegistrar
     ) {}
 
     /** @param array<string, mixed> $form */
-    public function register(array $form, array $data, array $fallbacks = []): SalesDocument|PurchaseDocument
+    public function register(array $form, array $data, array $fallbacks = [], ?string $historicalNumber = null): SalesDocument|PurchaseDocument
     {
         $kind = $form['doc'];
         $purchase = (bool) ($form['purchase'] ?? ! in_array($kind, self::SALES, true));
+        if (! empty($data['historical_adjustments']) && ($historicalNumber === null || $purchase)) {
+            throw ValidationException::withMessages(['items' => 'Los ajustes importados solo se permiten en documentos históricos de venta.']);
+        }
         $this->numbering->assertOpen($data['date']);
         $type = $this->numbering->type($data['document_type'] ?? null, $kind, $fallbacks);
         $contact = Contact::query()->findOrFail($data['contact_id']);
         $this->warehouseId = ! empty($data['warehouse_id'])
             ? (int) Warehouse::query()->where('active', true)->whereKey((int) $data['warehouse_id'])->value('id') ?: null
             : null;
-        $calc = $this->calculate($data, $purchase);
+        $calc = $this->calculate($data, $purchase, $historicalNumber !== null);
         if (! $purchase) {
             if (! empty($data['principal'])) {
                 $data['principal'] = Mandate::principal($data['principal']);
@@ -65,8 +70,13 @@ class TradeRegistrar
 
         $payments = $this->payments($form, $data, $calc['total'], $purchase, $contact);
 
-        return DB::transaction(function () use ($kind, $purchase, $type, $contact, $calc, $related, $payments, $data) {
-            [$number, $name] = $this->numbering->take($type, $purchase ? 'purchase_documents' : 'sales_documents');
+        if ($historicalNumber !== null && ($purchase || ! in_array($kind, ['FV', 'NC', 'ND'], true))) {
+            throw ValidationException::withMessages(['document_type' => 'La numeración histórica solo aplica a ventas, notas crédito y notas débito.']);
+        }
+        return DB::transaction(function () use ($kind, $purchase, $type, $contact, $calc, $related, $payments, $data, $historicalNumber) {
+            [$number, $name] = $historicalNumber !== null
+                ? $this->numbering->takeHistoricalSale($type, $historicalNumber)
+                : $this->numbering->take($type, $purchase ? 'purchase_documents' : 'sales_documents');
             $credit = round(collect($payments)->where('credit', true)->sum('value'), 2);
             $dueDate = collect($payments)->where('credit', true)->max('due_date') ?? $data['date'];
 
@@ -75,6 +85,15 @@ class TradeRegistrar
                 : $this->createSale($kind, $type, $number, $name, $contact, $calc, $related, $data, $credit, $dueDate);
 
             $this->saveItems($doc, $calc, $purchase, $data);
+            if ($calc['adjustments']) {
+                foreach ($calc['adjustments'] as $adjustment) {
+                    DB::table('dian_sales_adjustments')->insert([
+                        'sales_document_id' => $doc->id, 'account_id' => $adjustment['account_id'],
+                        'kind' => $adjustment['kind'], 'description' => $adjustment['description'], 'amount' => $adjustment['amount'],
+                        'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                }
+            }
             $this->savePayments($doc, $payments, $purchase);
             $this->applyToRelated($kind, $related, $credit, $doc);
             $costs = $this->moveInventory($kind, $doc, $calc, $data['date'], $purchase);
@@ -112,7 +131,7 @@ class TradeRegistrar
     }
 
     /** Calculo de lineas, impuestos y retenciones (Trade.vue: lineCalc / totals). */
-    public function calculate(array $data, bool $purchase): array
+    public function calculate(array $data, bool $purchase, bool $historical = false): array
     {
         $checks = (array) ($data['checks'] ?? []);
         $percent = ! $purchase || ! empty($checks['Descuento en porcentaje']);
@@ -126,7 +145,14 @@ class TradeRegistrar
                 || ! empty($i['free'])
                 || in_array($i['role'] ?? '', ['mandante', 'mandatario'], true);
         })->values();
-        $taxIds = $items->pluck('tax_id')->merge($items->pluck('withholding_id'))->merge(array_values((array) ($data['summary_retentions'] ?? [])))->filter()->unique();
+        $historicalLineTaxes = (array) ($data['historical_line_taxes'] ?? []);
+        if ($historicalLineTaxes !== [] && (! $historical || $purchase || ! array_is_list($historicalLineTaxes)
+            || count($historicalLineTaxes) !== $items->count())) {
+            throw ValidationException::withMessages(['items' => 'Los impuestos históricos solo se permiten en líneas de venta importadas.']);
+        }
+        $taxIds = $items->pluck('tax_id')->merge($items->pluck('withholding_id'))
+            ->merge($items->flatMap(fn ($item) => (array) ($item['extra_tax_ids'] ?? [])))
+            ->merge(array_values((array) ($data['summary_retentions'] ?? [])))->filter()->unique();
         $taxes = Tax::query()->whereIn('id', $taxIds)->get()->keyBy('id');
         $products = Product::query()->with('accountGroup')->whereIn('id', $items->pluck('product_id')->filter())->get()->keyBy('id');
         $assets = FixedAsset::query()->with('group')->whereIn('id', $items->pluck('fixed_asset_id')->filter())->get()->keyBy('id');
@@ -135,6 +161,14 @@ class TradeRegistrar
         foreach ($items as $i => $item) {
             $qty = (float) $item['quantity'];
             $price = (float) ($item['price'] ?? 0);
+            $taxOverride = $historicalLineTaxes[$i] ?? null;
+            if ($taxOverride !== null && (! is_array($taxOverride) || ! is_numeric($taxOverride['tax'] ?? null)
+                || ! is_finite((float) $taxOverride['tax']) || (float) $taxOverride['tax'] < 0
+                || abs((float) $taxOverride['tax'] - round((float) $taxOverride['tax'], 2)) > 0.0000001
+                || ! is_array($taxOverride['extra_taxes'] ?? null) || ! array_is_list($taxOverride['extra_taxes'])
+                || count($taxOverride['extra_taxes']) !== count((array) ($item['extra_tax_ids'] ?? [])))) {
+                throw ValidationException::withMessages(['items' => 'Los impuestos históricos de una línea no tienen valores válidos.']);
+            }
             $gross = $qty * $price;
             $disc = $percent ? $gross * (float) ($item['discount'] ?? 0) / 100 : (float) ($item['discount'] ?? 0);
             $zz = ($item['tax_code'] ?? null) === 'ZZ';
@@ -147,6 +181,29 @@ class TradeRegistrar
             $charge = $zz ? null : $taxes->get($item['tax_id'] ?? 0);
             $rate = $charge ? (float) $charge->percentage / 100 : 0;
             [$base, $total] = self::split($gross - $disc, $rate, $included && ! $zz);
+            if ($taxOverride !== null) {
+                $total = round($base + (float) $taxOverride['tax'], 2);
+            }
+            $extraTaxes = [];
+            foreach ((array) ($item['extra_tax_ids'] ?? []) as $extraIndex => $taxId) {
+                $extraTax = $taxes->get($taxId);
+                if ($purchase || $included || $zz || ($item['role'] ?? null) === 'mandante'
+                    || ! $extraTax || ! $extraTax->active || $extraTax->fixed_value
+                    || ! in_array($extraTax->type, ['IVA', 'Impoconsumo'], true)) {
+                    throw ValidationException::withMessages(['items' => 'Los impuestos adicionales de venta no son válidos para esta línea.']);
+                }
+                $extraAmount = round($base * (float) $extraTax->percentage / 100, 2);
+                if ($taxOverride !== null) {
+                    if (! is_numeric($taxOverride['extra_taxes'][$extraIndex] ?? null)
+                        || ! is_finite((float) $taxOverride['extra_taxes'][$extraIndex])
+                        || (float) $taxOverride['extra_taxes'][$extraIndex] < 0
+                        || abs((float) $taxOverride['extra_taxes'][$extraIndex] - round((float) $taxOverride['extra_taxes'][$extraIndex], 2)) > 0.0000001) {
+                        throw ValidationException::withMessages(['items' => 'Los impuestos históricos de una línea no tienen valores válidos.']);
+                    }
+                    $extraAmount = (float) $taxOverride['extra_taxes'][$extraIndex];
+                }
+                $extraTaxes[] = ['tax' => $extraTax, 'value' => $extraAmount];
+            }
             $wh = $zz ? null : $taxes->get($item['withholding_id'] ?? 0);
             $product = $products->get($item['product_id'] ?? 0);
             $type = ! empty($item['product_id']) ? 'Product' : (! empty($item['fixed_asset_id']) ? 'FixedAsset' : (! empty($item['account_id']) ? 'Account' : 'Free'));
@@ -171,6 +228,7 @@ class TradeRegistrar
                 'base' => $base,
                 'charge' => $charge,
                 'tax' => round($total - $base, 2),
+                'extra_taxes' => $extraTaxes,
                 'withholding' => $wh,
                 'withholding_value' => $wh ? round($base * Tax::rate($wh->type, $wh->percentage), 2) : 0.0,
             ];
@@ -180,7 +238,8 @@ class TradeRegistrar
         }
 
         $subtotal = round(array_sum(array_column($lines, 'base')), 2);
-        $iva = round(array_sum(array_map(fn ($l) => $l['charge']?->type === 'IVA' ? $l['tax'] : 0, $lines)), 2);
+        $iva = round(array_sum(array_map(fn ($l) => ($l['charge']?->type === 'IVA' ? $l['tax'] : 0)
+            + array_sum(array_map(fn ($extra) => $extra['tax']->type === 'IVA' ? $extra['value'] : 0, $l['extra_taxes'])), $lines)), 2);
         $summary = [];
         foreach ((array) ($data['summary_retentions'] ?? []) as $kind => $id) {
             $t = $id ? $taxes->get($id) : null;
@@ -190,18 +249,37 @@ class TradeRegistrar
             $base = $t->type === 'ReteIVA' ? $iva : $subtotal;
             $summary[] = ['tax' => $t, 'base' => $base, 'value' => round($base * Tax::rate($t->type, $t->percentage), 2), 'self' => $t->type === 'Autorretencion'];
         }
-        $taxTotal = round(array_sum(array_column($lines, 'tax')), 2);
+        $taxTotal = round(array_sum(array_column($lines, 'tax'))
+            + array_sum(array_map(fn ($l) => array_sum(array_column($l['extra_taxes'], 'value')), $lines)), 2);
         $customerWithholdings = array_sum(array_map(fn ($s) => $s['self'] ? 0 : $s['value'], $summary));
         $withholdingTotal = round(array_sum(array_column($lines, 'withholding_value')) + $customerWithholdings, 2);
+        $adjustments = [];
+        foreach ((array) ($data['historical_adjustments'] ?? []) as $adjustment) {
+            $amount = $adjustment['amount'] ?? null;
+            $accountId = (int) ($adjustment['account_id'] ?? 0);
+            $description = trim((string) ($adjustment['description'] ?? ''));
+            if ($purchase || ! is_numeric($amount) || ! is_finite((float) $amount)
+                || abs((float) $amount - round((float) $amount, 2)) > 0.0000001
+                || (float) $amount === 0.0 || ! in_array($adjustment['kind'] ?? '', ['cargo', 'redondeo', 'ajuste_peso'], true)
+                || $description === '' || mb_strlen($description) > 500
+                || ! Account::query()->whereKey($accountId)->where('active', true)->where('transactional', true)->exists()) {
+                throw ValidationException::withMessages(['items' => 'El cargo o redondeo importado no tiene valores o cuenta válidos.']);
+            }
+            $adjustments[] = [
+                'kind' => $adjustment['kind'], 'description' => $description,
+                'amount' => (float) $amount, 'account_id' => $accountId,
+            ];
+        }
 
         return [
             'lines' => $lines,
+            'adjustments' => $adjustments,
             'summary' => $summary,
             'subtotal' => $subtotal,
             'discount' => round(array_sum(array_column($lines, 'discount')), 2),
             'tax_total' => $taxTotal,
             'withholding_total' => $withholdingTotal,
-            'total' => round($subtotal + $taxTotal - $withholdingTotal, 2),
+            'total' => round($subtotal + $taxTotal - $withholdingTotal + array_sum(array_column($adjustments, 'amount')), 2),
         ];
     }
 
@@ -328,12 +406,14 @@ class TradeRegistrar
             throw ValidationException::withMessages(['items' => 'No hay una bodega activa. Crea la bodega Principal antes de guardar un producto inventariable.']);
         }
         foreach ($calc['lines'] as $l) {
+            $lineTax = round($l['tax'] + array_sum(array_column($l['extra_taxes'], 'value')), 2);
             $common = [
                 'position' => $l['position'], 'product_id' => $l['product']?->id,
                 'code' => $l['product']?->code ?? ($l['asset']?->code ?? ($l['account_id'] ? $this->accounts->code($l['account_id']) : ($l['code'] ?: ($l['type'] === 'Free' ? 'LIBRE' : null)))),
                 'description' => $l['description'], 'warehouse_id' => $l['product'] ? $warehouse : null,
                 'quantity' => $l['quantity'], 'price' => $l['price'], 'discount' => $l['discount'], 'subtotal' => $l['base'],
-                'tax_total' => $l['tax'], 'total' => round($l['base'] + $l['tax'], 2), 'tax_percentage' => $l['charge']?->percentage,
+                'tax_total' => $lineTax,
+                'total' => round($l['base'] + $lineTax, 2), 'tax_percentage' => $l['charge']?->percentage,
             ];
             if ($purchase) {
                 $item = $doc->items()->create($common + [
@@ -342,15 +422,26 @@ class TradeRegistrar
                 $taxTable = 'purchase_document_item_taxes';
                 $fk = 'purchase_document_item_id';
             } else {
-                $item = $doc->items()->create($common + [
+                $salesAttributes = $common + [
                     'seller_id' => $data['seller_id'] ?? null, 'unit_cost' => (float) ($l['product']?->average_cost ?? 0),
                     'role' => $l['role'] ?? null, 'tax_code' => $l['tax_code'] ?? null,
-                ]);
+                ];
+                if ($l['account_id'] && ! Schema::hasColumn('sales_document_items', 'account_id')) {
+                    throw ValidationException::withMessages(['items' => 'Falta la migración necesaria para guardar líneas de venta por cuenta.']);
+                }
+                if ($l['account_id']) {
+                    $salesAttributes['account_id'] = $l['account_id'];
+                }
+                $item = $doc->items()->create($salesAttributes);
                 $taxTable = 'sales_document_item_taxes';
                 $fk = 'sales_document_item_id';
             }
             foreach (array_filter([[$l['charge'], $l['tax']], [$l['withholding'], $l['withholding_value']]], fn ($t) => $t[0]) as [$tax, $value]) {
                 DB::table($taxTable)->insert([$fk => $item->id, 'tax_id' => $tax->id, 'name' => $tax->name, 'type' => $tax->type, 'percentage' => $tax->percentage, 'value' => $value]);
+            }
+            foreach ($l['extra_taxes'] as $extra) {
+                $tax = $extra['tax'];
+                DB::table($taxTable)->insert([$fk => $item->id, 'tax_id' => $tax->id, 'name' => $tax->name, 'type' => $tax->type, 'percentage' => $tax->percentage, 'value' => $extra['value']]);
             }
         }
         foreach ($calc['summary'] as $s) {
@@ -508,6 +599,9 @@ class TradeRegistrar
             if ($l['charge']) {
                 $put($taxAccount($l['charge'], false), $l['tax'], false);
             }
+            foreach ($l['extra_taxes'] as $extra) {
+                $put($taxAccount($extra['tax'], false), $extra['value'], false);
+            }
             if ($l['withholding']) {
                 $put($taxAccount($l['withholding'], false), $l['withholding_value'], true);
             }
@@ -525,6 +619,9 @@ class TradeRegistrar
                 continue;
             }
             $put($taxAccount($s['tax'], $purchase), $s['value'], ! $purchase);
+        }
+        foreach ($calc['adjustments'] as $adjustment) {
+            $put($adjustment['account_id'], $adjustment['amount'], false);
         }
 
         $entry->post($doc->date, $doc->name, $kind);

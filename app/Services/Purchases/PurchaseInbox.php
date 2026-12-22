@@ -12,6 +12,7 @@ use App\Models\DianSupplierMappingRule;
 use App\Models\DocumentType;
 use App\Models\PurchaseDocument;
 use App\Models\Tax;
+use App\Services\Dian\DianRuleTransferService;
 use App\Services\Mail\CompanyMailer;
 use App\Services\Mail\ImapMailbox;
 use App\Support\CurrentCompany;
@@ -151,30 +152,29 @@ class PurchaseInbox
     /** Caches supplier invoice lines for rule selection without reparsing every XML on each search. */
     public function cacheLineItems(DianInboxDocument $document, array $lines): void
     {
-        if (DB::table('dian_inbox_line_items')->where('dian_inbox_document_id', $document->id)->exists()) {
-            return;
-        }
-
-        $now = now();
-        $rows = [];
-        foreach ($lines as $index => $line) {
-            $description = trim((string) ($line['description'] ?? ''));
-            $code = trim((string) ($line['code'] ?? ''));
-            if ($description === '' && $code === '') {
-                continue;
+        if (! DB::table('dian_inbox_line_items')->where('dian_inbox_document_id', $document->id)->exists()) {
+            $now = now();
+            $rows = [];
+            foreach ($lines as $index => $line) {
+                $description = trim((string) ($line['description'] ?? ''));
+                $code = trim((string) ($line['code'] ?? ''));
+                if ($description === '' && $code === '') {
+                    continue;
+                }
+                $rows[] = [
+                    'company_id' => $document->company_id, 'dian_inbox_document_id' => $document->id, 'line_index' => (int) $index,
+                    'source_key' => DianSupplierMappingRule::sourceKey($code, $description), 'source_code' => $code ?: null,
+                    'description' => $description ?: $code, 'quantity' => (float) ($line['quantity'] ?? 0),
+                    'price' => (float) ($line['price'] ?? 0), 'subtotal' => (float) ($line['subtotal'] ?? 0),
+                    'tax' => (float) ($line['tax'] ?? 0), 'tax_scheme' => $line['tax_scheme'] ?? null,
+                    'tax_percent' => (float) ($line['tax_percent'] ?? 0), 'created_at' => $now, 'updated_at' => $now,
+                ];
             }
-            $rows[] = [
-                'company_id' => $document->company_id, 'dian_inbox_document_id' => $document->id, 'line_index' => (int) $index,
-                'source_key' => DianSupplierMappingRule::sourceKey($code, $description), 'source_code' => $code ?: null,
-                'description' => $description ?: $code, 'quantity' => (float) ($line['quantity'] ?? 0),
-                'price' => (float) ($line['price'] ?? 0), 'subtotal' => (float) ($line['subtotal'] ?? 0),
-                'tax' => (float) ($line['tax'] ?? 0), 'tax_scheme' => $line['tax_scheme'] ?? null,
-                'tax_percent' => (float) ($line['tax_percent'] ?? 0), 'created_at' => $now, 'updated_at' => $now,
-            ];
+            if ($rows) {
+                DB::table('dian_inbox_line_items')->insertOrIgnore($rows);
+            }
         }
-        if ($rows) {
-            DB::table('dian_inbox_line_items')->insertOrIgnore($rows);
-        }
+        app(DianRuleTransferService::class)->reconcilePurchase((string) $document->supplier_nit);
     }
 
     /** Documento soporte electrónico ya emitido en esta empresa con el mismo CUDS. */

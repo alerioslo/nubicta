@@ -30,6 +30,10 @@ class DianSupplierMappingListingTest extends TestCase
             $table->unsignedBigInteger('account_id')->nullable();
             $table->unsignedBigInteger('fixed_asset_id')->nullable();
             $table->boolean('active')->default(true);
+            $table->boolean('source_missing')->default(false);
+            $table->boolean('target_missing')->default(false);
+            $table->text('validation_message')->nullable();
+            $table->text('import_metadata')->nullable();
             $table->string('origin')->nullable();
             $table->unsignedBigInteger('created_by')->nullable();
             $table->unsignedBigInteger('updated_by')->nullable();
@@ -63,6 +67,11 @@ class DianSupplierMappingListingTest extends TestCase
             $table->string('supplier_nit');
             $table->string('supplier_name')->nullable();
             $table->unsignedBigInteger('payment_method_id')->nullable();
+            $table->boolean('active')->default(true);
+            $table->boolean('source_missing')->default(false);
+            $table->boolean('target_missing')->default(false);
+            $table->text('validation_message')->nullable();
+            $table->text('import_metadata')->nullable();
             $table->unsignedBigInteger('updated_by')->nullable();
             $table->timestamps();
         });
@@ -176,7 +185,7 @@ class DianSupplierMappingListingTest extends TestCase
         {
             public function can(string $ability): bool
             {
-                return false;
+                return $ability === 'compras.ver';
             }
         });
         $request->headers->set('X-Inertia', 'true');
