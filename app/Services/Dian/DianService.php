@@ -167,6 +167,15 @@ class DianService
 
     public function emit(SalesDocument|PurchaseDocument $doc): array
     {
+        if ($doc instanceof SalesDocument && $doc->source === 'dian') {
+            throw new RuntimeException('Este documento se emitió en otro sistema y no debe enviarse nuevamente a la DIAN.');
+        }
+        if ($doc instanceof SalesDocument && $doc->document_type_id) {
+            $type = DocumentType::query()->find($doc->document_type_id);
+            if ($type && ! $type->automatic_number && $type->electronic_type === 'NoElectronic') {
+                throw new RuntimeException('Un tipo manual y no electrónico para documentos históricos no puede utilizarse para emitir a la DIAN.');
+            }
+        }
         $purchase = $doc instanceof PurchaseDocument;
         $scope = $purchase ? 'ds' : 'fe';
         // JFM: una nota sin el CUFE/CUDS de la factura que corrige la DIAN la rechaza (CBG02/CBG04). No se envía.
@@ -246,6 +255,9 @@ class DianService
      */
     public function refresh(SalesDocument|PurchaseDocument $doc): array
     {
+        if ($doc instanceof SalesDocument && $doc->source === 'dian') {
+            throw new RuntimeException('Este documento se emitió en otro sistema y no debe enviarse ni actualizarse desde aquí.');
+        }
         $purchase = $doc instanceof PurchaseDocument;
         $key = $purchase ? $doc->cuds : $doc->cufe;
         if (blank($key) || blank($doc->xml_path) || ! Storage::disk('local')->exists($doc->xml_path)) {
@@ -437,6 +449,37 @@ class DianService
         }
 
         return $xml;
+    }
+
+    /** @return array{xml:string,response:string,message:string} */
+    public function verifyImportedDocument(string $key): array
+    {
+        if (! preg_match('/^[0-9a-f]{96}$/i', $key)) {
+            throw new RuntimeException('El CUFE/CUDE del documento importado no tiene el formato esperado.');
+        }
+        if (! $this->settings->hasCertificate()) {
+            throw new RuntimeException('Se requiere un certificado digital para verificar el documento en la DIAN real.');
+        }
+        $xml = $this->xmlByDocumentKey($key);
+        if ($xml === null) {
+            throw new RuntimeException('La DIAN no devolvió el XML del documento importado.');
+        }
+        $result = $this->send('GetStatus', ['trackId' => $key], [
+            'scope' => 'dian_inbox', 'track_id' => $key, 'document_number' => mb_substr($key, 0, 20),
+        ], [], true);
+        if ($result['http'] !== 200 || ! $result['valid']) {
+            throw new RuntimeException('La DIAN no confirmó la aceptación del documento: '.
+                ($this->text($result['xml'], 'StatusDescription') ?: $this->text($result['xml'], 'StatusMessage') ?: 'sin confirmación válida.'));
+        }
+        $responseKey = $this->text($result['xml'], 'XmlDocumentKey');
+        if ($responseKey !== null && $responseKey !== '' && strcasecmp(trim($responseKey), $key) !== 0) {
+            throw new RuntimeException('La respuesta de la DIAN corresponde a un CUFE/CUDE diferente.');
+        }
+
+        return [
+            'xml' => $xml, 'response' => $result['xml'],
+            'message' => (string) ($this->text($result['xml'], 'StatusDescription') ?? $this->text($result['xml'], 'StatusMessage') ?? 'Documento validado por la DIAN.'),
+        ];
     }
 
     /**
@@ -776,8 +819,8 @@ class DianService
         DianTransmission::create($log + [
             'user_id' => Auth::id(),
             'operation' => $operation,
-            'environment' => $this->settings->environment,
-            'simulated' => $this->settings->simulated,
+            'environment' => $realQuery ? 'produccion' : $this->settings->environment,
+            'simulated' => $realQuery ? false : $this->settings->simulated,
             'cufe' => $this->text($xml, 'XmlDocumentKey'),
             'track_id' => $log['track_id'] ?? $this->text($xml, 'ZipKey'),
             'is_valid' => $valid === null ? ($errors === [] && $response->status === 200) : $valid === 'true',

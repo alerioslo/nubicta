@@ -4,8 +4,9 @@ namespace App\Jobs;
 
 use App\Models\DianInboxSync;
 use App\Models\DianInboxSyncItem;
+use App\Models\User;
 use App\Services\Dian\DianService;
-use App\Services\Purchases\PurchaseInbox;
+use App\Services\Dian\InboxImporter;
 use App\Support\CurrentCompany;
 use Illuminate\Bus\Batchable;
 use Illuminate\Bus\Queueable;
@@ -33,6 +34,7 @@ class ImportDianInboxKey implements ShouldQueue
     public function handle(): void
     {
         CurrentCompany::set($this->companyId);
+        $previousTeam = getPermissionsTeamId();
         try {
             $item = DianInboxSyncItem::query()->where('company_id', $this->companyId)->findOrFail($this->itemId);
             if (in_array($item->status, ['Importado', 'Omitido', 'Fallido'], true)) {
@@ -46,10 +48,17 @@ class ImportDianInboxKey implements ShouldQueue
                 if ($xml === null) {
                     throw new RuntimeException('La DIAN no devolvió el XML para este CUFE/CUDE.');
                 }
-                $document = app(PurchaseInbox::class)->ingest($xml, 'listado');
+                $sync = DianInboxSync::query()->findOrFail($item->sync_id);
+                $user = User::query()->find($sync->user_id);
+                if (! $user || (! $user->isSuperadmin() && ! $user->belongsToCompany($this->companyId))) {
+                    throw new RuntimeException('El usuario que cargó el listado ya no tiene acceso a la empresa.');
+                }
+                CurrentCompany::useTeam($user, $this->companyId);
+                $document = app(InboxImporter::class)->ingest($xml, 'listado', $user, $item->cufe);
+                $direction = $document instanceof \App\Models\DianSalesInboxDocument ? 'ventas' : 'compras';
                 $status = $document ? 'Importado' : 'Omitido';
                 $message = $document
-                    ? 'Documento agregado a la bandeja para causación.'
+                    ? "Documento procesado en la bandeja de {$direction}."
                     : 'Documento no aplicable o ya registrado.';
             } catch (Throwable $e) {
                 report($e);
@@ -59,6 +68,7 @@ class ImportDianInboxKey implements ShouldQueue
 
             $this->finish($item->id, $status, $message);
         } finally {
+            setPermissionsTeamId($previousTeam);
             CurrentCompany::set(null);
         }
     }

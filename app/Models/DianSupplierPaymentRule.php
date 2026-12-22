@@ -12,6 +12,11 @@ class DianSupplierPaymentRule extends Model
 
     protected $guarded = ['id'];
 
+    protected function casts(): array
+    {
+        return ['active' => 'boolean', 'import_metadata' => 'array', 'source_missing' => 'boolean', 'target_missing' => 'boolean'];
+    }
+
     public function paymentMethod(): BelongsTo
     {
         return $this->belongsTo(PaymentMethod::class);

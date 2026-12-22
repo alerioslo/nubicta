@@ -55,6 +55,7 @@ class DianMassCausationServiceTest extends TestCase
             $table->unsignedBigInteger('company_id');
             $table->string('supplier_nit');
             $table->unsignedBigInteger('payment_method_id');
+            $table->boolean('active')->default(true);
         });
         Schema::create('payment_methods', function (Blueprint $table) {
             $table->id();

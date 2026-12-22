@@ -19,22 +19,45 @@ class SupplierInvoiceParser
     public function xmlsFromZip(string $binary): array
     {
         $tmp = tempnam(sys_get_temp_dir(), 'inv');
-        file_put_contents($tmp, $binary);
-        $zip = new ZipArchive;
-        if ($zip->open($tmp) !== true) {
-            @unlink($tmp);
-            throw new RuntimeException('No fue posible abrir el ZIP');
+        if ($tmp === false) {
+            throw new RuntimeException('No fue posible preparar el archivo ZIP.');
         }
-        $out = [];
-        for ($i = 0; $i < $zip->numFiles; $i++) {
-            if (str_ends_with(strtolower((string) $zip->getNameIndex($i)), '.xml')) {
-                $out[] = (string) $zip->getFromIndex($i);
+        try {
+            if (file_put_contents($tmp, $binary) === false) {
+                throw new RuntimeException('No fue posible guardar temporalmente el archivo ZIP.');
             }
-        }
-        $zip->close();
-        @unlink($tmp);
+            $zip = new ZipArchive;
+            if ($zip->open($tmp) !== true) {
+                throw new RuntimeException('No fue posible abrir el ZIP');
+            }
+            try {
+                if ($zip->numFiles > 100) {
+                    throw new RuntimeException('El ZIP no puede contener más de 100 archivos.');
+                }
+                $out = [];
+                $total = 0;
+                for ($i = 0; $i < $zip->numFiles; $i++) {
+                    if (! str_ends_with(strtolower((string) $zip->getNameIndex($i)), '.xml')) {
+                        continue;
+                    }
+                    $stat = $zip->statIndex($i);
+                    if ($stat === false || $stat['size'] > 10 * 1024 * 1024 || ($total += $stat['size']) > 30 * 1024 * 1024) {
+                        throw new RuntimeException('Los XML descomprimidos del ZIP superan el tamaño permitido.');
+                    }
+                    $xml = $zip->getFromIndex($i);
+                    if ($xml === false) {
+                        throw new RuntimeException('No fue posible leer un XML del ZIP.');
+                    }
+                    $out[] = $xml;
+                }
 
-        return $out;
+                return $out;
+            } finally {
+                $zip->close();
+            }
+        } finally {
+            unlink($tmp);
+        }
     }
 
     public function parse(string $content): array
@@ -123,12 +146,23 @@ class SupplierInvoiceParser
         $charges = [];
         foreach ($this->x($doc, '/*/cac:AllowanceCharge') as $ac) {
             $ac->registerXPathNamespace('cbc', self::NS['cbc']);
-            if (strtolower(trim((string) ($ac->xpath('cbc:ChargeIndicator')[0] ?? ''))) !== 'true') {
+            if (! in_array(strtolower(trim((string) ($ac->xpath('cbc:ChargeIndicator')[0] ?? ''))), ['true', '1'], true)) {
                 continue;
             }
             $charges[] = [
                 'reason' => trim((string) ($ac->xpath('cbc:AllowanceChargeReason')[0] ?? '')),
                 'amount' => (float) ($ac->xpath('cbc:Amount')[0] ?? 0),
+            ];
+        }
+
+        $exchangeRates = [];
+        foreach ($this->x($doc, '/*/cac:PaymentExchangeRate') as $exchange) {
+            $exchange->registerXPathNamespace('cbc', self::NS['cbc']);
+            $ev = fn (string $tag) => trim((string) ($exchange->xpath('cbc:'.$tag)[0] ?? ''));
+            $exchangeRates[] = [
+                'source' => $ev('SourceCurrencyCode'), 'source_base' => $ev('SourceCurrencyBaseRate'),
+                'target' => $ev('TargetCurrencyCode'), 'target_base' => $ev('TargetCurrencyBaseRate'),
+                'rate' => $ev('CalculationRate'), 'date' => $ev('Date'),
             ];
         }
 
@@ -148,6 +182,7 @@ class SupplierInvoiceParser
             'due_date' => $v('/*/cbc:DueDate') ?: $v('/*/cac:PaymentMeans/cbc:PaymentDueDate'),
             'payment_means' => $v('/*/cac:PaymentMeans/cbc:ID') ?: '1',
             'currency' => $v('/*/cbc:DocumentCurrencyCode') ?: 'COP',
+            'exchange_rates' => $exchangeRates,
             'supplier' => [
                 'nit' => $nit,
                 'dv' => $company ? (string) ($company['schemeID'] ?? '') : '',
@@ -208,6 +243,7 @@ class SupplierInvoiceParser
             ['CreditNote', '91'] => 'NC',
             ['CreditNote', '95'] => 'NA',
             ['DebitNote', '92'] => 'ND',
+            ['DebitNote', ''] => 'ND',
             default => null,
         };
     }

@@ -13,7 +13,7 @@ class DianSupplierMappingRule extends Model
 
     protected function casts(): array
     {
-        return ['active' => 'boolean'];
+        return ['active' => 'boolean', 'import_metadata' => 'array', 'source_missing' => 'boolean', 'target_missing' => 'boolean'];
     }
 
     public static function sourceKey(?string $code, string $description): string

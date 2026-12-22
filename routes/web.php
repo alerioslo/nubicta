@@ -36,6 +36,7 @@ use App\Http\Controllers\PermissionRequestController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\PublicDocumentController;
 use App\Http\Controllers\Purchases\DianInboxController;
+use App\Http\Controllers\Purchases\DianRuleTransferController;
 use App\Http\Controllers\Purchases\DianSupplierMappingController;
 use App\Http\Controllers\Purchases\PurchaseDocumentController;
 use App\Http\Controllers\Purchases\RadianEventController;
@@ -502,13 +503,34 @@ Route::middleware('auth')->group(function () {
         return Storage::disk('local')->download($file->path, $file->name);
     })->whereNumber('id');
 
-    Route::get('/bandeja-dian', [DianInboxController::class, 'index'])->middleware('can:compras.ver');
-    Route::post('/bandeja-dian/sincronizar', [DianInboxController::class, 'sync'])->middleware('can:compras.crear');
+    Route::get('/bandeja-dian', [DianInboxController::class, 'index']);
+    Route::post('/bandeja-dian/sincronizar', [DianInboxController::class, 'sync']);
+    Route::post('/bandeja-dian/subir-archivo', [DianInboxController::class, 'uploadDocument']);
     Route::post('/bandeja-dian/preprocesar-masiva', [DianInboxController::class, 'preprocessMass'])->middleware('can:compras.crear');
     Route::post('/bandeja-dian/causar-masiva', [DianInboxController::class, 'causeMass'])->middleware('can:compras.crear');
     Route::post('/bandeja-dian/{id}/exclusion-masiva', [DianInboxController::class, 'excludeFromMass'])->whereNumber('id')->middleware('can:compras.crear');
     Route::get('/bandeja-dian/{id}/xml', [DianInboxController::class, 'xml'])->whereNumber('id')->middleware('can:compras.ver');
-    Route::get('/bandeja-dian/reglas', [DianSupplierMappingController::class, 'index'])->middleware('can:compras.ver');
+    Route::get('/bandeja-dian/ventas/{id}/xml', [DianInboxController::class, 'salesXml'])->whereNumber('id')->middleware('can:ventas.ver');
+    Route::get('/bandeja-dian/ventas/{id}/causar', [\App\Http\Controllers\Sales\DianSalesCausationController::class, 'create'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/ventas/{id}/causar', [\App\Http\Controllers\Sales\DianSalesCausationController::class, 'store'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/ventas/preprocesar-masiva', [\App\Http\Controllers\Sales\DianSalesMassController::class, 'preprocess'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/ventas/causar-masiva', [\App\Http\Controllers\Sales\DianSalesMassController::class, 'cause'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/ventas/{id}/exclusion-masiva', [\App\Http\Controllers\Sales\DianSalesMassController::class, 'exclude'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::get('/bandeja-dian/reglas', [DianSupplierMappingController::class, 'index']);
+    Route::get('/bandeja-dian/reglas/exportar', [DianRuleTransferController::class, 'export'])
+        ->middleware(['can:compras.ver', 'can:ventas.ver', 'can:compras.crear', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/reglas/importar', [DianRuleTransferController::class, 'import'])
+        ->middleware(['can:compras.ver', 'can:ventas.ver', 'can:compras.crear', 'can:ventas.crear']);
+    Route::get('/bandeja-dian/reglas/clientes', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'customers'])->middleware('can:ventas.ver');
+    Route::get('/bandeja-dian/reglas/items-venta', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'items'])->middleware('can:ventas.ver');
+    Route::get('/bandeja-dian/reglas/pagos-venta', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'paymentMethods'])->middleware('can:ventas.ver');
+    Route::post('/bandeja-dian/reglas/clientes', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'saveRule'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::delete('/bandeja-dian/reglas/clientes/{id}', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'deleteRule'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/reglas/pagos-venta', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'savePayment'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/reglas/pagos-venta/confirmacion-masiva', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'paymentMassAssignmentChallenge'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::delete('/bandeja-dian/reglas/pagos-venta/{id}', [\App\Http\Controllers\Sales\DianCustomerRuleController::class, 'deletePayment'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::post('/bandeja-dian/reglas/productos-venta', [\App\Http\Controllers\Sales\DianProductMappingController::class, 'save'])->middleware(['can:ventas.ver', 'can:ventas.crear']);
+    Route::delete('/bandeja-dian/reglas/productos-venta/{id}', [\App\Http\Controllers\Sales\DianProductMappingController::class, 'destroy'])->whereNumber('id')->middleware(['can:ventas.ver', 'can:ventas.crear']);
     Route::get('/bandeja-dian/reglas/proveedores', [DianSupplierMappingController::class, 'suppliers'])->middleware('can:compras.ver');
     Route::get('/bandeja-dian/reglas/items', [DianSupplierMappingController::class, 'items'])->middleware('can:compras.ver');
     Route::get('/bandeja-dian/reglas/formas-pago', [DianSupplierMappingController::class, 'paymentMethods'])->middleware('can:compras.ver');

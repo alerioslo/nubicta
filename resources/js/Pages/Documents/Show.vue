@@ -377,6 +377,7 @@ async function sendMail() {
             <p class="flex justify-between"><span>Subtotal</span><span>{{ money(d.totals.subtotal) }}</span></p>
             <p v-if="d.totals.discount" class="flex justify-between"><span>Descuento</span><span>{{ money(d.totals.discount) }}</span></p>
             <p class="flex justify-between"><span>Impuestos</span><span>{{ money(d.totals.tax) }}</span></p>
+            <p v-for="(adjustment, index) in d.adjustments" :key="index" class="flex justify-between"><span>{{ adjustment.description }}</span><span>{{ money(adjustment.amount) }}</span></p>
             <p v-if="d.totals.withholding" class="flex justify-between"><span>Retenciones</span><span>-{{ money(d.totals.withholding) }}</span></p>
             <p v-for="r in d.retentions" :key="r.name" class="flex justify-between"><span>{{ r.name }}</span><span>-{{ money(r.value) }}</span></p>
             <p class="mt-1 flex justify-between border-t pt-1 text-[14px] font-bold"><span>Total</span><span>{{ money(d.totals.total) }}</span></p>
