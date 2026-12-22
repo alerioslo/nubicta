@@ -46,21 +46,23 @@ class LoginController extends Controller
         RateLimiter::clear($key);
         $request->session()->regenerate();
 
-        // Entra a la última empresa usada con membresía activa; sin ninguna, no entra.
+        // Entra a la última empresa funcional; un superadmin puede iniciar sin empresas para crear la primera.
         $request->session()->forget(CurrentCompany::SESSION_KEY);
         $companyId = CurrentCompany::resolveFor($request->user());
-        if ($companyId === null) {
+        if ($companyId === null && ! $request->user()->isSuperadmin()) {
             Auth::logout();
             $request->session()->invalidate();
             $request->session()->regenerateToken();
             throw ValidationException::withMessages(['email' => ResolveActiveCompany::NO_ACCESS]);
         }
-        CurrentCompany::activate($request->user(), $companyId);
+        if ($companyId !== null) {
+            CurrentCompany::activate($request->user(), $companyId);
+        }
 
         $request->user()->forceFill(['last_login_at' => now()])->saveQuietly();
         AuditLog::record('login', $request->user());
 
-        return redirect()->intended('/');
+        return $companyId === null ? redirect('/configuracion/global') : redirect()->intended('/');
     }
 
     public function destroy(Request $request): RedirectResponse

@@ -1,8 +1,7 @@
 <script setup>
-import { Head, useForm } from '@inertiajs/vue3';
-import PageHeader from '../../../Components/PageHeader.vue';
-import Field from '../../../Components/Field.vue';
-import { confirmDialog } from '../../../composables/dialog';
+import { useForm } from '@inertiajs/vue3';
+import Field from '../Field.vue';
+import { confirmDialog } from '../../composables/dialog';
 
 const props = defineProps({
     superadmins: { type: Array, required: true },
@@ -25,10 +24,7 @@ async function remove(user) {
 </script>
 
 <template>
-    <Head title="Administrar superadmins" />
-    <PageHeader title="Administrar superadmins" back="/configuracion" />
-
-    <section class="s-card mt-[18px] max-w-[900px] p-[22px]">
+    <div class="p-[22px]">
         <p class="mb-5 text-muted">Solo los superadmins pueden ver y administrar esta lista.</p>
         <div v-if="initialPassword" class="mb-5 rounded border border-line bg-[#fff8e6] p-4">
             <p class="font-semibold">Contraseña temporal de la nueva cuenta</p>
@@ -59,5 +55,5 @@ async function remove(user) {
                 </tbody>
             </table>
         </div>
-    </section>
+    </div>
 </template>

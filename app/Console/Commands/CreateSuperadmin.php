@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\User;
 use App\Services\Users\UserMerger;
+use App\Support\GlobalCompany;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -25,9 +26,10 @@ class CreateSuperadmin extends Command
 
         $user = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
         if ($user) {
-            if (! $user->isSuperadmin()) {
-                $user->forceFill(['is_superadmin' => true])->save();
-            }
+            DB::transaction(function () use ($user) {
+                GlobalCompany::ensureExists();
+                $user->forceFill(['is_superadmin' => true, 'company_id' => GlobalCompany::ID])->save();
+            });
 
             $this->info("{$user->email} tiene acceso superadmin. Su contraseña no fue modificada.");
 
@@ -43,7 +45,11 @@ class CreateSuperadmin extends Command
 
         $password = Str::password(24, symbols: false);
         $user = DB::transaction(function () use ($name, $email, $password) {
-            $user = User::create(['name' => $name, 'email' => $email, 'password' => $password, 'active' => true]);
+            GlobalCompany::ensureExists();
+            $user = User::create([
+                'name' => $name, 'email' => $email, 'password' => $password, 'active' => true,
+                'company_id' => GlobalCompany::ID,
+            ]);
             $user->forceFill(['is_superadmin' => true])->save();
 
             return $user;
