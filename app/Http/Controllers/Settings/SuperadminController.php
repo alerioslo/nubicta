@@ -5,23 +5,18 @@ namespace App\Http\Controllers\Settings;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Users\UserMerger;
+use App\Support\GlobalCompany;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use Inertia\Inertia;
-use Inertia\Response;
 
 class SuperadminController extends Controller
 {
-    public function index(): Response
+    public function index(): RedirectResponse
     {
-        return Inertia::render('Settings/Superadmins/Index', [
-            'superadmins' => User::query()->where('is_superadmin', true)->orderBy('name')
-                ->get(['id', 'name', 'email']),
-            'initialPassword' => session('superadmin_password'),
-        ]);
+        return redirect('/configuracion/global');
     }
 
     public function store(Request $request): RedirectResponse
@@ -37,7 +32,10 @@ class SuperadminController extends Controller
 
         $user = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
         if ($user) {
-            $user->forceFill(['is_superadmin' => true])->save();
+            DB::transaction(function () use ($user) {
+                GlobalCompany::ensureExists();
+                $user->forceFill(['is_superadmin' => true, 'company_id' => GlobalCompany::ID])->save();
+            });
 
             return back()->with('success', 'Se habilitó el acceso superadmin. La contraseña existente no cambió.');
         }
@@ -49,7 +47,11 @@ class SuperadminController extends Controller
 
         $password = Str::password(24, symbols: false);
         DB::transaction(function () use ($name, $email, $password) {
-            $user = User::create(['name' => $name, 'email' => $email, 'password' => $password, 'active' => true]);
+            GlobalCompany::ensureExists();
+            $user = User::create([
+                'name' => $name, 'email' => $email, 'password' => $password, 'active' => true,
+                'company_id' => GlobalCompany::ID,
+            ]);
             $user->forceFill(['is_superadmin' => true])->save();
         });
 

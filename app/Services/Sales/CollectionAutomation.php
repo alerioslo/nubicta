@@ -31,7 +31,12 @@ class CollectionAutomation
     {
         $defaults = collect(config("settings_pages.$page.sections", []))->flatMap(fn ($s) => $s['fields'])
             ->mapWithKeys(fn ($f) => [$f['key'] => $f['default'] ?? null])->all();
-        $saved = json_decode((string) DB::table('app_settings')->where('company_id', $companyId ?? CurrentCompany::id())->where('key', $page)->value('value'), true) ?: [];
+        $selectedCompanyId = $companyId ?? CurrentCompany::id();
+        $setting = DB::table('app_settings')->where('company_id', $selectedCompanyId)->where('key', $page)->first();
+        if ($page === 'ia' && $selectedCompanyId !== null && $selectedCompanyId !== 0 && ! $setting) {
+            $setting = DB::table('app_settings')->where('company_id', 0)->where('key', $page)->first();
+        }
+        $saved = json_decode((string) ($setting->value ?? ''), true) ?: [];
 
         return $saved + $defaults;
     }

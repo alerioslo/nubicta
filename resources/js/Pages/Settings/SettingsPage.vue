@@ -64,7 +64,8 @@ const copyToken = async () => {
                         </select>
                         <textarea v-else-if="fl.type === 'textarea'" v-model="form[fl.key]" rows="4" class="s-input h-auto w-full py-[8px]" />
                         <input v-else v-model="form[fl.key]" :type="fl.type === 'password' ? 'password' : fl.type === 'number' ? 'number' : fl.type === 'date' ? 'date' : 'text'"
-                            class="s-input w-full" :placeholder="fl.type === 'password' && secretsSet.includes(fl.key) ? '•••••••• (guardada, deja vacío para no cambiar)' : ''" autocomplete="off" />
+                            class="s-input w-full" :min="fl.min" :max="fl.max" :step="fl.step"
+                            :placeholder="fl.type === 'password' && secretsSet.includes(fl.key) ? '•••••••• (guardada, deja vacío para no cambiar)' : ''" autocomplete="off" />
                         <p v-if="fl.help" class="mt-[3px] text-[11px] text-muted">{{ fl.help }}</p>
                     </template>
                 </div>

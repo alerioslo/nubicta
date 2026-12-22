@@ -44,7 +44,7 @@ return [
             $item('Ciudades', '/configuracion/ciudades'),
         ]],
         ['title' => 'Inteligencia artificial', 'column' => 1, 'items' => [
-            $item('Asistente IA para causar facturas DIAN', '/configuracion/ajustes/ia'),
+            $item('Asistente de inteligencia artificial', '/configuracion/ajustes/ia'),
         ]],
     ],
     'Habilitaciones DIAN' => [
