@@ -4,6 +4,8 @@ namespace App\Services\Ai;
 
 use App\Services\Mail\CompanyMailer;
 use App\Services\Sales\CollectionAutomation;
+use App\Support\CurrentCompany;
+use App\Support\GlobalCompany;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -19,7 +21,16 @@ class AiClient
 
     public static function forCurrentCompany(): self
     {
-        return new self(CollectionAutomation::settings('ia'));
+        $companyId = CurrentCompany::id();
+        $settings = CollectionAutomation::settings('ia', $companyId);
+        if ($companyId !== null && $companyId !== GlobalCompany::ID && ! (bool) ($settings['enabled'] ?? false)) {
+            $globalSettings = CollectionAutomation::settings('ia', GlobalCompany::ID);
+            if ((bool) ($globalSettings['enabled'] ?? false)) {
+                $settings = $globalSettings;
+            }
+        }
+
+        return new self($settings);
     }
 
     public function enabled(): bool
@@ -42,6 +53,11 @@ class AiClient
         return max(0, min(100, (int) ($this->settings['min_confidence'] ?? 70)));
     }
 
+    public function temperature(): float
+    {
+        return max(0.0, min(2.0, (float) ($this->settings['temperature'] ?? 0)));
+    }
+
     /** @param list<array{role:string, content:string}> $messages */
     public function chat(array $messages, ?int $timeout = null): string
     {
@@ -53,7 +69,7 @@ class AiClient
             ->retry(3, fn (int $attempt, Throwable $e) => $e instanceof RequestException
                 ? 1000 * min(30, max((int) $e->response->header('Retry-After'), 5 * $attempt)) : 0,
                 fn (Throwable $e) => $e instanceof RequestException && $e->response->status() === 429, throw: false)
-            ->post($this->endpoint(), ['model' => $this->model(), 'messages' => $messages, 'temperature' => 0]);
+            ->post($this->endpoint(), ['model' => $this->model(), 'messages' => $messages, 'temperature' => $this->temperature()]);
 
         if ($response->status() === 429) {
             throw new RuntimeException('El proveedor de IA rechazó la solicitud por límite de uso (HTTP 429). Espera un momento e intenta de nuevo; los modelos gratuitos permiten pocas solicitudes por minuto.');

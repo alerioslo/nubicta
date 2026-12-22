@@ -6,9 +6,14 @@ use App\Models\Company;
 use App\Models\CompanyUser;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Ai\AiClient;
+use App\Services\Mail\CompanyMailer;
+use App\Services\Sales\CollectionAutomation;
 use App\Support\CurrentCompany;
+use App\Support\GlobalCompany;
 use App\Support\Multiempresa\Teams;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Spatie\Permission\PermissionRegistrar;
@@ -50,6 +55,8 @@ class SuperadminTest extends TestCase
         $this->actingAs($this->admin)->withSession(['active_company_id' => $this->company->id])
             ->get('/configuracion/superadmins')->assertForbidden();
         $this->actingAs($this->admin)->withSession(['active_company_id' => $this->company->id])
+            ->get('/configuracion/global')->assertForbidden();
+        $this->actingAs($this->admin)->withSession(['active_company_id' => $this->company->id])
             ->get('/empresas/crear')->assertForbidden();
 
         $this->actingAs($this->admin)->withSession(['active_company_id' => $this->company->id])
@@ -70,15 +77,17 @@ class SuperadminTest extends TestCase
         $superadmin = User::factory()->create(['company_id' => null, 'active' => false]);
         $superadmin->forceFill(['is_superadmin' => true])->save();
 
-        $this->actingAs($superadmin)->get('/configuracion/superadmins')->assertOk()
+        GlobalCompany::ensureExists();
+        $this->actingAs($superadmin)->get('/configuracion/global')->assertOk()
             ->assertInertia(fn ($page) => $page
-                ->component('Settings/Superadmins/Index')
+                ->component('Settings/Global')
                 ->where('auth.companies.0.id', $another->id)
                 ->where('auth.companies.1.id', $this->company->id)
                 ->where('auth.create_company_url', '/empresas/crear')
+                ->where('auth.companies', fn ($companies) => collect($companies)->pluck('id')->doesntContain(GlobalCompany::ID))
                 ->where('nav.config.General', fn ($groups) => collect($groups)
                     ->flatMap(fn ($group) => $group['items'])
-                    ->contains(fn ($item) => $item['label'] === 'Administrar superadmins')));
+                    ->contains(fn ($item) => $item['label'] === 'Configuración global')));
 
         $this->assertSame(0, $superadmin->memberships()->count());
         $this->assertSame($this->company->id, CurrentCompany::id());
@@ -198,8 +207,10 @@ class SuperadminTest extends TestCase
         $this->assertTrue(Hash::check($password, $created->password));
         $this->assertTrue($created->isSuperadmin());
 
-        $this->get('/configuracion/superadmins')->assertOk()
+        $this->get('/configuracion/global')->assertOk()
             ->assertInertia(fn ($page) => $page->where('initialPassword', $password));
+        $this->assertSame(GlobalCompany::ID, (int) $created->fresh()->company_id);
+        $this->assertDatabaseHas('companies', ['id' => GlobalCompany::ID, 'business_name' => 'Global']);
     }
 
     public function test_comando_promueve_cuenta_existente_sin_cambiar_su_contrasena(): void
@@ -231,6 +242,103 @@ class SuperadminTest extends TestCase
         $user = User::query()->where('email', $email)->firstOrFail();
         $this->assertTrue($user->isSuperadmin());
         $this->assertNotEmpty($user->password);
-        $this->assertNull($user->company_id);
+        $this->assertSame(GlobalCompany::ID, (int) $user->company_id);
+        $this->assertDatabaseHas('companies', ['id' => GlobalCompany::ID, 'business_name' => 'Global']);
+    }
+
+    public function test_parametros_ia_globales_solo_se_usan_si_la_empresa_no_tiene_configuracion_propia(): void
+    {
+        GlobalCompany::ensureExists();
+        $global = ['url' => 'https://global.example/v1', 'token' => 'global-token', 'model' => 'global-model'];
+        DB::table('app_settings')->insert([
+            'company_id' => GlobalCompany::ID, 'key' => 'ia', 'value' => json_encode($global),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        CurrentCompany::set($this->company->id);
+
+        $this->assertSame('global-model', CollectionAutomation::settings('ia')['model']);
+
+        $own = ['url' => 'https://empresa.example/v1', 'token' => 'empresa-token', 'model' => 'empresa-model'];
+        DB::table('app_settings')->insert([
+            'company_id' => $this->company->id, 'key' => 'ia', 'value' => json_encode($own),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $this->assertSame('empresa-model', CollectionAutomation::settings('ia')['model']);
+    }
+
+    public function test_cliente_ia_usa_parametros_globales_si_la_ia_de_empresa_esta_deshabilitada(): void
+    {
+        GlobalCompany::ensureExists();
+        DB::table('app_settings')->insert([
+            'company_id' => GlobalCompany::ID, 'key' => 'ia',
+            'value' => json_encode(['enabled' => true, 'url' => 'https://global.example/v1', 'token' => 'global-token', 'model' => 'global-model']),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('app_settings')->insert([
+            'company_id' => $this->company->id, 'key' => 'ia',
+            'value' => json_encode(['enabled' => false, 'url' => 'https://empresa.example/v1', 'token' => 'empresa-token', 'model' => 'empresa-model']),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        CurrentCompany::set($this->company->id);
+
+        $this->assertSame('empresa-model', CollectionAutomation::settings('ia')['model']);
+        $this->assertSame('global-model', AiClient::forCurrentCompany()->model());
+        $this->assertTrue(AiClient::forCurrentCompany()->enabled());
+
+        DB::table('app_settings')->where('company_id', $this->company->id)->where('key', 'ia')->update([
+            'value' => json_encode(['enabled' => true, 'url' => 'https://empresa.example/v1', 'token' => 'empresa-token', 'model' => 'empresa-model']),
+            'updated_at' => now(),
+        ]);
+        $this->assertSame('empresa-model', AiClient::forCurrentCompany()->model());
+    }
+
+    public function test_ajustes_ia_de_empresa_no_reciben_parametros_globales(): void
+    {
+        GlobalCompany::ensureExists();
+        DB::table('app_settings')->insert([
+            'company_id' => GlobalCompany::ID, 'key' => 'ia',
+            'value' => json_encode(['enabled' => true, 'token' => 'global-token', 'model' => 'global-model']),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $this->actingAs($this->admin)->withSession(['active_company_id' => $this->company->id])
+            ->get('/configuracion/ajustes/ia')->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('values.enabled', false)
+                ->where('values.model', 'glm-4.7-flash')
+                ->where('values.token', ''));
+    }
+
+    public function test_no_se_puede_cambiar_a_la_compania_global(): void
+    {
+        GlobalCompany::ensureExists();
+        $superadmin = User::factory()->create(['company_id' => null]);
+        $superadmin->forceFill(['is_superadmin' => true])->save();
+
+        $this->actingAs($superadmin)->withSession(['active_company_id' => $this->company->id])
+            ->post('/empresa-activa', ['company_id' => GlobalCompany::ID])->assertForbidden();
+    }
+
+    public function test_parametros_ia_globales_se_guardan_en_company_cero(): void
+    {
+        $superadmin = User::factory()->create(['company_id' => null]);
+        $superadmin->forceFill(['is_superadmin' => true])->save();
+
+        $this->actingAs($superadmin)->withSession(['active_company_id' => $this->company->id])
+            ->put('/configuracion/global/ia', [
+                'enabled' => true,
+                'url' => 'https://global.example/v1',
+                'token' => 'global-secret',
+                'model' => 'global-model',
+                'timeout' => 60,
+                'min_confidence' => 80,
+            ])->assertRedirect()->assertSessionHas('success', 'Configuración global guardada');
+
+        $this->assertDatabaseHas('app_settings', ['company_id' => GlobalCompany::ID, 'key' => 'ia']);
+        $saved = json_decode((string) DB::table('app_settings')
+            ->where('company_id', GlobalCompany::ID)->where('key', 'ia')->value('value'), true);
+        $this->assertTrue($saved['enabled']);
+        $this->assertSame('global-model', $saved['model']);
+        $this->assertSame('global-secret', CompanyMailer::reveal($saved['token']));
     }
 }

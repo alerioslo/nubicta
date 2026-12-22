@@ -56,6 +56,7 @@ use App\Http\Controllers\Settings\CatalogController;
 use App\Http\Controllers\Settings\CompanyController;
 use App\Http\Controllers\Settings\DocumentClassController;
 use App\Http\Controllers\Settings\ElectronicInvoicingController;
+use App\Http\Controllers\Settings\GlobalSettingsController;
 use App\Http\Controllers\Settings\NewCompanyController;
 use App\Http\Controllers\Settings\OpeningBalanceController;
 use App\Http\Controllers\Settings\PayrollSettingsController;
@@ -120,6 +121,8 @@ Route::middleware('auth')->group(function () {
         Route::get('/', [SettingsController::class, 'index']);
 
         Route::middleware('can:superadmin')->group(function () {
+            Route::get('/global', [GlobalSettingsController::class, 'index']);
+            Route::put('/global/ia', [GlobalSettingsController::class, 'updateAi']);
             Route::get('/superadmins', [SuperadminController::class, 'index']);
             Route::post('/superadmins', [SuperadminController::class, 'store']);
             Route::delete('/superadmins/{user}', [SuperadminController::class, 'destroy'])->whereNumber('user');

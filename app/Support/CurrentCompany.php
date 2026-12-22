@@ -79,7 +79,8 @@ final class CurrentCompany
     public static function resolveFor(User $user): ?int
     {
         if ($user->isSuperadmin()) {
-            $available = Company::query()->orderBy('id')->pluck('id')->map(fn ($id) => (int) $id)->all();
+            $available = Company::query()->where('id', '>', GlobalCompany::ID)->orderBy('id')
+                ->pluck('id')->map(fn ($id) => (int) $id)->all();
             if ($available === []) {
                 return null;
             }
@@ -132,14 +133,15 @@ final class CurrentCompany
     public static function activate(User $user, int $companyId): void
     {
         $membership = $user->memberships()->where('company_id', $companyId)->where('active', true)->first();
-        if (! $membership instanceof CompanyUser && ! ($user->isSuperadmin() && Company::query()->whereKey($companyId)->exists())) {
+        if ($companyId === GlobalCompany::ID
+            || (! $membership instanceof CompanyUser && ! ($user->isSuperadmin() && Company::query()->whereKey($companyId)->exists()))) {
             throw new AuthorizationException('No tienes acceso activo a esa empresa.');
         }
 
         if (app()->bound('session')) {
             session()->put(self::SESSION_KEY, $companyId);
         }
-        if ((int) $user->company_id !== $companyId) {
+        if (! $user->isSuperadmin() && (int) $user->company_id !== $companyId) {
             $user->forceFill(['company_id' => $companyId])->saveQuietly();
         }
         $membership?->forceFill(['last_used_at' => now()])->saveQuietly();

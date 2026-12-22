@@ -26,6 +26,14 @@ class ResolveActiveCompany
 
         $companyId = CurrentCompany::resolveFor($user);
         if ($companyId === null) {
+            if ($user->isSuperadmin()) {
+                if ($this->canUseWithoutCompany($request)) {
+                    return $next($request);
+                }
+
+                return redirect('/configuracion/global', $request->isMethod('GET') || $request->isMethod('HEAD') ? 302 : 303);
+            }
+
             Auth::guard('web')->logout();
             $request->session()->invalidate();
             $request->session()->regenerateToken();
@@ -35,7 +43,7 @@ class ResolveActiveCompany
         }
 
         $inSession = $request->session()->get(CurrentCompany::SESSION_KEY);
-        if ($inSession !== null && (int) $inSession === $companyId && (int) $user->company_id === $companyId) {
+        if ($inSession !== null && (int) $inSession === $companyId && ($user->isSuperadmin() || (int) $user->company_id === $companyId)) {
             CurrentCompany::useTeam($user, $companyId);
         } else {
             // Primera petición de la sesión o la empresa guardada dejó de ser válida: se activa la que corresponde.
@@ -43,5 +51,19 @@ class ResolveActiveCompany
         }
 
         return $next($request);
+    }
+
+    private function canUseWithoutCompany(Request $request): bool
+    {
+        return $request->is(
+            'configuracion',
+            'configuracion/global',
+            'configuracion/global/ia',
+            'configuracion/superadmins',
+            'configuracion/superadmins/*',
+            'empresas/crear',
+            'empresas',
+            'logout',
+        );
     }
 }

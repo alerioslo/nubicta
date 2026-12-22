@@ -2,9 +2,9 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Company;
 use App\Support\CurrentCompany;
 use App\Support\Navigation;
-use App\Models\Company;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Inertia\Middleware;
@@ -40,7 +40,7 @@ class HandleInertiaRequests extends Middleware
                     'nit' => $active->fullNit(),
                 ] : null,
                 'companies' => ($user->isSuperadmin()
-                    ? Company::query()->orderBy('business_name')->get()
+                    ? Company::query()->where('id', '>', 0)->orderBy('business_name')->get()
                     : $user->companies()->wherePivot('active', true)->orderBy('business_name')->get())
                     ->map(fn ($c) => ['id' => $c->id, 'name' => $c->business_name, 'nit' => $c->fullNit()])->values(),
                 'create_company_url' => $user->isSuperadmin() && Route::has('empresas.crear')

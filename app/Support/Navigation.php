@@ -44,7 +44,7 @@ final class Navigation
             $menu['General'][] = [
                 'title' => 'Administración global',
                 'column' => 1,
-                'items' => [['label' => 'Administrar superadmins', 'url' => '/configuracion/superadmins']],
+                'items' => [['label' => 'Configuración global', 'url' => '/configuracion/global']],
             ];
         }
 
