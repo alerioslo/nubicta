@@ -36,7 +36,7 @@ final class OpenApi
                 'title' => 'API de Nubicta',
                 'version' => '1.0',
                 'description' => $this->intro(),
-                'contact' => ['name' => 'Nubicta', 'url' => 'https://nubicta.online'],
+                'contact' => ['name' => 'Nubicta', 'url' => request()->getSchemeAndHttpHost()],
                 'license' => ['name' => 'MIT', 'url' => 'https://opensource.org/licenses/MIT'],
             ],
             'servers' => [['url' => rtrim($server, '/'), 'description' => 'URL base de tu instalación']],
