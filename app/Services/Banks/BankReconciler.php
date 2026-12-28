@@ -486,10 +486,11 @@ class BankReconciler
             ->where('date', '<=', $until)
             ->orderBy('date')->get() : collect();
         $taken = $this->matchedLedgerIds($bank);
-        $bookOnly = $first ? DB::table('ledger_lines')->where('company_id', $bank->company_id)->where('account_id', $bank->account_id)
-            ->whereBetween('date', [$first, $until])->orderBy('date')->orderBy('id')
+        $monthStart = Carbon::parse($until)->startOfMonth()->toDateString();
+        $bookOnly = DB::table('ledger_lines')->where('company_id', $bank->company_id)->where('account_id', $bank->account_id)
+            ->whereBetween('date', [$monthStart, $until])->orderBy('date')->orderBy('id')
             ->get(['id', 'date', 'document', 'document_type', 'identification', 'contact_name', 'debit', 'credit'])
-            ->reject(fn ($l) => isset($taken[$l->id]))->values() : collect();
+            ->reject(fn ($l) => isset($taken[$l->id]))->values();
 
         $bankOnlySum = round((float) $bankOnly->sum('amount'), 2);
         $bookOnlySum = round((float) $bookOnly->sum(fn ($l) => (float) $l->debit - (float) $l->credit), 2);
