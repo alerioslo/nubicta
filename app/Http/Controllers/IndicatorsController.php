@@ -162,8 +162,17 @@ class IndicatorsController extends Controller
                 array_fill(0, 8, $today))
             ->first();
 
-        $advances = (float) DB::table('receipts')->where('company_id', $company)->where('type', $receiptType)
-            ->where('receipt_type', 'AdvancePayment')->where('status', '!=', 'annulled')->sum('total');
+        $advanceAccountCode = (string) config('accounting.defaults.'.($receiptType === 'RC' ? 'customer_advances' : 'supplier_advances'));
+        $advanceBalances = DB::table('ledger_lines')->where('company_id', $company)->where('account_code', $advanceAccountCode)
+            ->whereNotNull('identification')->groupBy('identification', 'branch')
+            ->selectRaw('identification, branch, SUM(debit) AS debit, SUM(credit) AS credit')->get();
+        $advances = $advanceBalances->sum(function ($balance) use ($receiptType) {
+            $available = $receiptType === 'RC'
+                ? (float) $balance->credit - (float) $balance->debit
+                : (float) $balance->debit - (float) $balance->credit;
+
+            return max(0, round($available, 2));
+        });
 
         return collect(self::BUCKETS)->map(fn ($label, $key) => ['label' => $label, 'value' => round((float) ($row[$key] ?? 0), 2)])->values()
             ->push(['label' => 'Anticipos', 'value' => -round($advances, 2)])->all();
