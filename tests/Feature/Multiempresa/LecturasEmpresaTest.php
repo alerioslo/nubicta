@@ -112,6 +112,59 @@ class LecturasEmpresaTest extends TestCase
         $this->assertEquals(1000, array_sum($props['ventas']['values']));
     }
 
+    public function test_indicadores_muestran_anticipos_netos_por_tercero(): void
+    {
+        $user = $this->usuario([$this->dos->id => [true, false]], $this->dos->id);
+        $cliente = DB::table('contacts')->insertGetId(['company_id' => $this->dos->id, 'identification' => '123', 'name' => 'Cliente', 'is_customer' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $otroCliente = DB::table('contacts')->insertGetId(['company_id' => $this->dos->id, 'identification' => '456', 'name' => 'Otro cliente', 'is_customer' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $proveedor = DB::table('contacts')->insertGetId(['company_id' => $this->dos->id, 'identification' => '789', 'name' => 'Proveedor', 'is_supplier' => true, 'created_at' => now(), 'updated_at' => now()]);
+        foreach ([['RC-1', $cliente, 1000], ['RC-2', $otroCliente, 500]] as [$name, $contactId, $total]) {
+            DB::table('receipts')->insert([
+                'company_id' => $this->dos->id, 'type' => 'RC', 'receipt_type' => 'AdvancePayment', 'number' => (int) substr($name, 3),
+                'name' => $name, 'date' => now()->toDateString(), 'contact_id' => $contactId, 'total' => $total,
+                'status' => 'issued', 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        DB::table('receipts')->insert([
+            'company_id' => $this->dos->id, 'type' => 'RP', 'receipt_type' => 'AdvancePayment', 'number' => 1,
+            'name' => 'RP-1', 'date' => now()->toDateString(), 'contact_id' => $proveedor, 'total' => 500,
+            'status' => 'issued', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $advanceAccount = config('accounting.defaults.customer_advances');
+        $supplierAdvanceAccount = config('accounting.defaults.supplier_advances');
+        foreach ([
+            [$cliente, '123', $advanceAccount, 1000, 1000],
+            [$otroCliente, '456', $advanceAccount, 200, 500],
+            [$otroCliente, '456', '28059999', 0, 9000],
+            [$proveedor, '789', $supplierAdvanceAccount, 500, 200],
+        ] as [$contactId, $identification, $accountCode, $debit, $credit]) {
+            DB::table('ledger_lines')->insert([
+                'company_id' => $this->dos->id, 'date' => now()->toDateString(), 'account_code' => $accountCode,
+                'identification' => $identification, 'branch' => '0', 'contact_id' => $contactId,
+                'document' => 'TEST-1', 'document_type' => 'CC', 'debit' => $debit, 'credit' => $credit,
+                'source' => 'erp',
+            ]);
+        }
+        DB::table('ledger_lines')->insert([
+            'company_id' => $this->uno->id, 'date' => now()->toDateString(), 'account_code' => $advanceAccount,
+            'identification' => '789', 'branch' => '0', 'document' => 'TEST-2', 'document_type' => 'CC',
+            'debit' => 0, 'credit' => 10000, 'source' => 'erp',
+        ]);
+        $this->enSesion($user, $this->dos->id);
+        DB::connection()->getPdo()->sqliteCreateFunction('DATE_FORMAT', static fn (?string $date, ?string $format): ?string => $date ? substr($date, 0, 7) : null, 2);
+        DB::connection()->getPdo()->sqliteCreateFunction('DATEDIFF', static fn (?string $first, ?string $second): ?int => $first && $second
+            ? (int) ((strtotime($first) - strtotime($second)) / 86400) : null, 2);
+
+        request()->setUserResolver(fn () => $user);
+        $response = app(IndicatorsController::class)->index(request());
+        $props = (fn () => $this->props)->call($response);
+        $advance = collect($props['cartera'])->firstWhere('label', 'Anticipos');
+        $supplierAdvance = collect($props['pagar'])->firstWhere('label', 'Anticipos');
+
+        $this->assertSame(-300.0, $advance['value']);
+        $this->assertSame(-300.0, $supplierAdvance['value']);
+    }
+
     public function test_aprobadores_de_permisos_por_membresia(): void
     {
         $pide = $this->usuario([$this->dos->id => [true, false]], $this->dos->id);
