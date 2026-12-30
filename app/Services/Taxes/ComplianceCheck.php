@@ -18,21 +18,23 @@ class ComplianceCheck
     public function period(string $from, string $to): array
     {
         $cid = CurrentCompany::id();
+        $excluded = DB::table('compliance_excluded_documents')->where('company_id', $cid)->select('document');
         $salesDocuments = DB::table('sales_documents')->where('company_id', $cid)->whereBetween('date', [$from, $to])
             ->whereIn('type', ['FV', 'ND', 'NC'])->whereNull('annulled_at');
         $sales = (clone $salesDocuments)->selectRaw("sum(case when type = 'NC' then -1 else 1 end * subtotal) base")->first();
         $salesDiscounts = (float) DB::table('ledger_lines')->where('company_id', $cid)->whereBetween('date', [$from, $to])
             ->where('account_code', config('accounting.defaults.sales_discounts'))
             ->whereIn('document', (clone $salesDocuments)->select('name'))
+            ->whereNotIn('document', $excluded)
             ->selectRaw('coalesce(sum(debit) - sum(credit), 0) v')->value('v');
         // Comprobantes que solo trasladan saldo entre subcuentas (p. ej. el cierre de IVA): sus débitos y créditos en la cuenta se anulan.
         $transfers = fn (string $prefix) => DB::table('ledger_lines')->where('company_id', $cid)->whereBetween('date', [$from, $to])->where('account_code', 'like', "$prefix%")
             ->groupBy('document')->havingRaw('sum(debit) > 0 and sum(credit) > 0 and abs(sum(credit) - sum(debit)) < 1')->pluck('document');
         $ledger = fn (string $prefix, string $expr) => (float) DB::table('ledger_lines')->where('company_id', $cid)->whereBetween('date', [$from, $to])
-            ->where('account_code', 'like', "$prefix%")->where('document', 'not like', 'CC-998-%')->whereNotIn('document', $transfers($prefix))
+            ->where('account_code', 'like', "$prefix%")->where('document', 'not like', 'CC-998-%')->whereNotIn('document', $transfers($prefix))->whereNotIn('document', $excluded)
             ->selectRaw("coalesce($expr, 0) v")->value('v');
         $income = $ledger('41', 'sum(credit) - sum(debit)') - $salesDiscounts;
-        [$vatOut, $vatIn] = $this->vat($cid, $from, $to, $transfers(config('exogena.iva')));
+        [$vatOut, $vatIn] = $this->vat($cid, $from, $to, $transfers(config('exogena.iva')), $excluded);
         $salesVat = $this->documentVat($cid, $from, $to, false);
         $purchaseVat = $this->documentVat($cid, $from, $to, true);
         $inbox = DB::table('dian_inbox_documents')->where('company_id', $cid)->whereBetween('issue_date', [$from, $to])->whereIn('document_class', ['FC', 'DS']);
@@ -120,10 +122,11 @@ class ComplianceCheck
      *
      * @return array{0: float, 1: float}
      */
-    private function vat(int $cid, string $from, string $to, $transfers): array
+    private function vat(int $cid, string $from, string $to, $transfers, $excluded = null): array
     {
         $lines = fn () => DB::table('ledger_lines as l')->where('l.company_id', $cid)->whereBetween('l.date', [$from, $to])
-            ->where('l.account_code', 'like', config('exogena.iva').'%')->where('l.document', 'not like', 'CC-998-%')->whereNotIn('l.document', $transfers);
+            ->where('l.account_code', 'like', config('exogena.iva').'%')->where('l.document', 'not like', 'CC-998-%')->whereNotIn('l.document', $transfers)
+            ->when($excluded, fn ($query) => $query->whereNotIn('l.document', $excluded));
         $sales = DB::table('sales_documents')->where('company_id', $cid)->select('name');
         $purchases = DB::table('purchase_documents')->where('company_id', $cid)->select('name');
         $out = (float) $lines()->whereIn('l.document', $sales)->selectRaw('coalesce(sum(l.credit) - sum(l.debit), 0) v')->value('v');
