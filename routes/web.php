@@ -326,7 +326,10 @@ Route::middleware('auth')->group(function () {
 
         $cc = ComplianceController::class;
         Route::get('/cumplimiento', [$cc, 'index']);
+        Route::get('/cumplimiento/buscar-comprobantes', [$cc, 'searchDocuments']);
         Route::middleware('can:contabilidad.editar')->group(function () use ($cc) {
+            Route::post('/cumplimiento/excluidos', [$cc, 'excludeDocument']);
+            Route::delete('/cumplimiento/excluidos/{id}', [$cc, 'includeDocument'])->whereNumber('id');
             Route::post('/cumplimiento/generar', [$cc, 'generate']);
             Route::post('/cumplimiento', [$cc, 'store']);
             Route::put('/cumplimiento/{id}', [$cc, 'update'])->whereNumber('id');
