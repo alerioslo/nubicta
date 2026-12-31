@@ -19,6 +19,9 @@ use ZipArchive;
 
 class DianService
 {
+    /** El set de pruebas solo existe en habilitación: va a ese servidor aunque la empresa ya facture en producción. */
+    private const TEST_SET_OPERATIONS = ['SendTestSetAsync', 'GetStatusZip'];
+
     private const TEST_PREFIX = ['fe' => 'SETP', 'nomina' => 'NOMP', 'ds' => 'SEDS'];
 
     /** Resolucion de la numeracion de pruebas que la DIAN asigna en habilitacion. */
@@ -810,7 +813,7 @@ class DianService
     {
         $transport = $realQuery
             ? new SoapDianTransport(config('dian.endpoints.produccion'), app(CertificateService::class)->load($this->settings))
-            : $this->transport($ranges);
+            : $this->transport($ranges, in_array($operation, self::TEST_SET_OPERATIONS, true));
         $response = $transport->call($operation, $params);
         $xml = $response->body;
         $valid = $this->text($xml, 'IsValid');
@@ -819,8 +822,8 @@ class DianService
         DianTransmission::create($log + [
             'user_id' => Auth::id(),
             'operation' => $operation,
-            'environment' => $realQuery ? 'produccion' : $this->settings->environment,
-            'simulated' => $realQuery ? false : $this->settings->simulated,
+            'environment' => in_array($operation, self::TEST_SET_OPERATIONS, true) ? 'habilitacion' : $this->settings->environment,
+            'simulated' => $this->settings->simulated,
             'cufe' => $this->text($xml, 'XmlDocumentKey'),
             'track_id' => $log['track_id'] ?? $this->text($xml, 'ZipKey'),
             'is_valid' => $valid === null ? ($errors === [] && $response->status === 200) : $valid === 'true',
@@ -834,12 +837,12 @@ class DianService
         return ['http' => $response->status, 'xml' => $xml, 'valid' => $valid === 'true'];
     }
 
-    private function transport(array $ranges): DianTransport
+    private function transport(array $ranges, bool $testSet = false): DianTransport
     {
         if ($this->settings->simulated) {
             return new SimulatedDianTransport($ranges);
         }
-        $endpoint = config('dian.endpoints.'.($this->settings->environment === 'produccion' ? 'produccion' : 'habilitacion'));
+        $endpoint = config('dian.endpoints.'.(! $testSet && $this->settings->environment === 'produccion' ? 'produccion' : 'habilitacion'));
 
         return new SoapDianTransport($endpoint, app(CertificateService::class)->load($this->settings));
     }
